@@ -293,3 +293,60 @@ Scripts were run inline against the outputs; numbers are from those runs.
 
 Open for the owner: whether to drop the step-finder test and keep "report the zone" plus
 the 3-6 | 7-8 split, or to test a step-finder on planted cases.
+
+### Post hoc 2: how common each shape is, and what a 3-6 | 7-8 split costs (2026-11-11)
+
+Not part of the locked checks. No check or threshold of this record was changed.
+
+**Shapes.** A sample's shape is the list of copies on its two haplotypes (`copies.tsv`).
+Usable samples only: 213 of 232. (The 193 of T5 also required reads on disk; this count
+does not.)
+
+| Shape | Samples | Share |
+|---|---|---|
+| one CYP2D6-type and one CYP2D7-type copy on both haplotypes | 151 | 70.9 % |
+| hybrid with the switch at sites 8\|9 (`*36` type), 1 to 3 per haplotype, on one or both | 29 | 13.6 % |
+| one extra CYP2D6-type copy on one haplotype | 13 | 6.1 % |
+| no CYP2D6-type copy on one haplotype | 12 | 5.6 % |
+| hybrid with the switch at sites 73\|74 (`*68` type), 1 or 2 | 5 | 2.3 % |
+| extra copy on one haplotype, none on the other | 1 | 0.5 % |
+| hybrid with the switch at sites 6\|7 (HG00423) | 1 | 0.5 % |
+| CYP2D6-type copy with CYP2D7-type bases at sites 7 and 8 only, CYP2D6-type tail (NA18565; its other haplotype carries a `*36`-type hybrid) | 1 | 0.5 % |
+
+Only the last two rows differ between sites 3-6 and sites 7-8: **2 of 213 samples**. Both
+are EAS: 2 of 41 EAS samples, 0 of the other 172 usable samples (164 with another
+population label in `noise/cohort_candidates.tsv`, 8 with none). Among the excluded
+samples HG02080 carries the 6|7 hybrid as well. HG00423's father is HG00421 (same file),
+the sample the caller's exon 9 rule was relaxed for.
+
+**Cost of the split, gene-blind.** Same counting as the zone-noise design stage
+(`gene_blind_counts.py`: distinct fragments covering at least one site of the cell at
+either locus, thinned to 30x; no base is read). Script and output:
+`switch-truth/work_posthoc/gb_split.py`, `gb_split147.tsv`. Control: the re-counted cell
+3-8 equals the stored design-stage count in 147 of 147 samples.
+
+| Cell | Mean | Median | Lowest tenth | Min | Max | Samples with 144 or more |
+|---|---|---|---|---|---|---|
+| sites 3-8 | 218.5 | 219 | 199 | 179 | 251 | 147 of 147 |
+| sites 3-6 | 139.9 | 141 | 123 | 112 | 166 | 56 of 147 |
+| sites 7-8 | 83.2 | 81 | 73 | 58 | 108 | 0 of 147 |
+
+A mean of 4.6 fragments per sample touch both halves. The owner's bar in the zone-noise
+record (a one-copy step is at least 6 noise-widths) needs 144 fragments even with ideal
+counting noise. So at 30x sites 7-8 cannot be a row that removes PASS, and sites 3-6 only
+in a minority of samples. These counts were not used to change the zone-noise record.
+
+**Already in the caller.** Sites 7 and 8 are read on their own today (`EXON9_SITE1`,
+`EXON9_SITE2` in `cyrius-rs/src/main.rs`; `call_exon9gc`), and `get_cnvtag` uses that call
+to override the first zone (`cyrius-rs/src/caller/cnv_hybrid.rs`, the `exon9gc` branch).
+The review already records that this call scored 0.879 against its 0.88 gate in HG00423
+(`structure-review/REVIEW.md`, section 9 question 1).
+
+### Owner decision (2026-11-11)
+
+- **The step-finder test is dropped.** A structure that fits no tag is described by its
+  zones.
+- **Exon 9 (sites 7-8) and "after exon 9" (sites 3-6) are shown as two display rows**,
+  built on the exon 9 call the caller already makes. They cannot remove PASS.
+- Not decided here and still open: whether an exon 9 call close to its gate should lose
+  plain PASS (`REVIEW.md` section 9 question 1).
