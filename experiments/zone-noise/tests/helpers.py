@@ -19,6 +19,25 @@ MADEUP_FILES = (
 )
 
 
+def read_tsv(path):
+    """Rows of a tab-separated table with a header line, as a list of dicts (opened by path, nothing imported)."""
+    import csv
+    with open(path, newline="") as fh:
+        return list(csv.DictReader(fh, delimiter="\t"))
+
+
+def gb_plain147():
+    """The 147 rows of `pw/gb_plain147.tsv` (gene-blind file counts, no allele data), in file order."""
+    rows = read_tsv(PLAN_WORK / "gb_plain147.tsv")
+    assert len(rows) == 147, f"gb_plain147.tsv has {len(rows)} rows, expected 147"
+    return rows
+
+
+def plan_halves():
+    """{sample: "REF" | "TEST"} from `pw/plan_split.tsv`."""
+    return {r["sample"]: r["half"] for r in read_tsv(PLAN_WORK / "plan_split.tsv")}
+
+
 def run_madeup(bin_path, out_dir):
     r = subprocess.run([str(bin_path), str(out_dir)], capture_output=True, text=True)
     assert r.returncode == 0, f"noise_madeup failed ({r.returncode}):\n{r.stderr}"

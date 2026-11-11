@@ -2,7 +2,8 @@
 
 This module reads the per-sample name sets written by `cyrius-rs/examples/noise_counts.rs` (plan E0), applies the
 hashes, thinning, cells and the cell vote of plan section 6 (E1, E2, E3, E5, split rule) to them, and holds the
-verbatim copy of the frozen H6 `zone_counts_from` (plan A5, M3). Statistics come in later build steps.
+verbatim copy of the frozen H6 `zone_counts_from` (plan A5, M3). It also holds the estimators and the decision rules
+of Q1-Q4 (plan section 2, E7) and the M5 simulation, as pure numpy/scipy functions that open no file.
 Importing it has no side effects.
 """
 import collections
@@ -10,6 +11,9 @@ import gzip
 import hashlib
 import json
 import types
+
+import numpy as np
+from scipy import stats as _st
 
 NAMES_FORMAT = "zone-noise-names-v1"
 N_SITES = 117
@@ -215,3 +219,378 @@ def count_differences(names: dict, q: float) -> int:
         1 for cell in CELL_ORDER
         if count_cell(names["d6"], names["d7"], CELLS[cell], q) != frozen[cell]
     )
+
+
+# ---------------------------------------------------------------- estimators (section 2, Definitions and Bounds on s)
+#
+# Every statistic takes numpy arrays whose LAST axis is "samples" and works for any leading axes (cohorts), so the
+# made-up-data controls call the same functions as the real analysis. Nothing below opens a file.
+
+Z_JK = 1.96          # section 2: jackknife bound exp(ln s +- 1.96*SE_jk) (plan literal, not norm.ppf)
+Z_Q4B = 1.645        # Q4 rule (b): exp(ln ratio - 1.645*SE_jk) (plan literal, not norm.ppf)
+HARD_BAND = 0.03     # section 2: hard needs U <= U_max - 0.03
+TOP3_FLAG = 0.21     # Q2: top-3 share above 0.21 is a flag, never a veto
+Q1_OFFSET = 0.43     # Q1: "offset" needs |b| >= 0.43
+
+
+def z_score(k, n):
+    """z = (2k - n)/sqrt(n) (N = 4, D6 fraction 0.5)."""
+    k = np.asarray(k, dtype=float)
+    n = np.asarray(n, dtype=float)
+    return (2.0 * k - n) / np.sqrt(n)
+
+
+def spread(z):
+    """s = SD of z over samples (last axis), ddof 1."""
+    return np.asarray(z, dtype=float).std(axis=-1, ddof=1)
+
+
+def offset(z):
+    """b = mean of z over samples (last axis)."""
+    return np.asarray(z, dtype=float).mean(axis=-1)
+
+
+def _ln_sd_leave_one_out(z):
+    """l_i = ln of the SD (ddof 1) of the samples without i, for every i (same shape as z)."""
+    z = np.asarray(z, dtype=float)
+    m = z.shape[-1]
+    d = z - z.mean(axis=-1, keepdims=True)
+    ss = (d * d).sum(axis=-1, keepdims=True)
+    # sum of squares about the leave-one-out mean: ss - d_i^2 * m/(m-1); the SD has m-2 degrees of freedom
+    var = (ss - d * d * m / (m - 1)) / (m - 2)
+    return 0.5 * np.log(var)
+
+
+def _jackknife_se(l_i):
+    """SE = sqrt((m-1)/m * sum((l_i - mean(l))^2)) over the last axis."""
+    m = l_i.shape[-1]
+    return np.sqrt((m - 1) / m * ((l_i - l_i.mean(axis=-1, keepdims=True)) ** 2).sum(axis=-1))
+
+
+def jackknife_se_ln_s(z):
+    """Delete-one jackknife SE of ln s over the last axis."""
+    return _jackknife_se(_ln_sd_leave_one_out(z))
+
+
+def _chi2_factor(m, p):
+    """sqrt((m-1)/chi2_p(m-1)): s times this is the chi-square bound at lower-tail probability p."""
+    return np.sqrt((m - 1) / _st.chi2.ppf(p, m - 1))
+
+
+def upper_bound(z):
+    """U = max(s*sqrt((m-1)/chi2_(0.025,m-1)), exp(ln s + 1.96*SE_jk))."""
+    z = np.asarray(z, dtype=float)
+    m = z.shape[-1]
+    s = spread(z)
+    return np.maximum(s * _chi2_factor(m, 0.025), np.exp(np.log(s) + Z_JK * jackknife_se_ln_s(z)))
+
+
+def lower_bound(z):
+    """L = min(s*sqrt((m-1)/chi2_(0.975,m-1)), exp(ln s - 1.96*SE_jk))."""
+    z = np.asarray(z, dtype=float)
+    m = z.shape[-1]
+    s = spread(z)
+    return np.minimum(s * _chi2_factor(m, 0.975), np.exp(np.log(s) - Z_JK * jackknife_se_ln_s(z)))
+
+
+def u_max(n_ref):
+    """The bar: sqrt(1 + n_bar*(1/144 - 1/n_q10)), n_bar = mean and n_q10 = numpy.percentile(n, 10) (linear) of the
+    reference half's n for the cell (last axis)."""
+    n = np.asarray(n_ref, dtype=float)
+    n_bar = n.mean(axis=-1)
+    n_q10 = np.percentile(n, 10, axis=-1)
+    return np.sqrt(1.0 + n_bar * (1.0 / 144.0 - 1.0 / n_q10))
+
+
+def fit_robust(z_fit):
+    """(b_ref, s_star) = (median, max(1, 1.4826*MAD)), MAD = median of |z - median|, over the last axis."""
+    z = np.asarray(z_fit, dtype=float)
+    b = np.median(z, axis=-1)
+    mad = np.median(np.abs(z - b[..., None]), axis=-1)
+    return b, np.maximum(1.0, 1.4826 * mad)
+
+
+# ---------------------------------------------------------------- flips (E7): reads n only
+
+def flips(n_ref):
+    """E7 flips from the reference half's n alone. n_ref: {cell: array of n, one value per reference sample, the same
+    sample order in every cell}. Returns {"cells": {cell: {n_bar, n_q10, u_max}}, "rho": median over the reference
+    samples of n(D29)/n(D43), "T4": 1/sqrt(rho)}. It takes no k."""
+    cells = {}
+    for cell in sorted(n_ref):
+        n = np.asarray(n_ref[cell], dtype=float)
+        cells[cell] = {
+            "n_bar": float(n.mean()),
+            "n_q10": float(np.percentile(n, 10)),
+            "u_max": float(u_max(n)),
+        }
+    n29 = np.asarray(n_ref["D29"], dtype=float)
+    n43 = np.asarray(n_ref["D43"], dtype=float)
+    if n29.shape != n43.shape:
+        raise ValueError(f"D29 has {n29.shape} values, D43 {n43.shape}: not the same reference samples")
+    rho = float(np.median(n29 / n43))
+    return {"cells": cells, "rho": rho, "T4": float(1.0 / np.sqrt(rho))}
+
+
+# ---------------------------------------------------------------- verdict per cell (section 2)
+
+def hard_mask(z, ref_mask, umax):
+    """Pooled rule, vectorised: hard iff U(all samples) <= U_max - 0.03 and s(REF) <= U_max and s(TEST) <= U_max.
+    ref_mask: boolean per sample (last axis), True = REF. Returns a boolean per cohort."""
+    z = np.asarray(z, dtype=float)
+    ref = np.asarray(ref_mask, dtype=bool)
+    return (upper_bound(z) <= umax - HARD_BAND) & (spread(z[..., ref]) <= umax) & (spread(z[..., ~ref]) <= umax)
+
+
+def hard_mask_one_half(z, umax):
+    """One-half rule (K_ref), vectorised: hard iff U(z of that half) <= U_max - 0.03."""
+    return upper_bound(z) <= umax - HARD_BAND
+
+
+def refuted_mask(z, umax):
+    """Refuted iff L > U_max (vectorised)."""
+    return lower_bound(z) > umax
+
+
+def lower_tripwire(z):
+    """(value, fires): value = s*sqrt((m-1)/chi2_(0.001,m-1)) (chi-square form only), fires iff value < 1.0."""
+    z = np.asarray(z, dtype=float)
+    value = spread(z) * _chi2_factor(z.shape[-1], 0.001)
+    return value, value < 1.0
+
+
+def _word(hard, refuted):
+    return "hard" if hard else ("refuted" if refuted else "unresolved")
+
+
+def pooled_verdict(z, ref_mask, umax):
+    """Pooled rule on one cell's z (1-D): the word ("hard" / "refuted" / "unresolved") and the numbers used."""
+    z = np.asarray(z, dtype=float)
+    ref = np.asarray(ref_mask, dtype=bool)
+    if z.ndim != 1 or ref.shape != z.shape:
+        raise ValueError("pooled_verdict takes one cell's z (1-D) and a REF mask of the same length")
+    trip, trip_fires = lower_tripwire(z)
+    out = {
+        "m": int(z.size), "m_ref": int(ref.sum()), "m_test": int((~ref).sum()),
+        "s": float(spread(z)), "b": float(offset(z)),
+        "U": float(upper_bound(z)), "L": float(lower_bound(z)),
+        "s_ref": float(spread(z[ref])), "s_test": float(spread(z[~ref])),
+        "u_max": float(umax), "tripwire": float(trip), "tripwire_fires": bool(trip_fires),
+    }
+    out["verdict"] = _word(bool(hard_mask(z, ref, umax)), bool(refuted_mask(z, umax)))
+    return out
+
+
+def one_half_verdict(z, umax):
+    """One-half rule on one cell's z of one half (1-D): the word and the numbers used."""
+    z = np.asarray(z, dtype=float)
+    if z.ndim != 1:
+        raise ValueError("one_half_verdict takes one cell's z (1-D)")
+    out = {"m": int(z.size), "s": float(spread(z)), "U": float(upper_bound(z)), "L": float(lower_bound(z)),
+           "u_max": float(umax)}
+    out["verdict"] = _word(bool(hard_mask_one_half(z, umax)), bool(refuted_mask(z, umax)))
+    return out
+
+
+# ---------------------------------------------------------------- Q1 (descriptive)
+
+def q1_describe(z):
+    """Q1 for one cell's z (1-D): s with its two-sided 95 % chi-square interval, b with b +- t_(0.975,m-1)*s/sqrt(m);
+    "extra spread" iff the lower limit of the s interval is above 1.00; "offset" iff |b| >= 0.43 and the b interval
+    excludes 0. Descriptive: no rule reads it."""
+    z = np.asarray(z, dtype=float)
+    if z.ndim != 1:
+        raise ValueError("q1_describe takes one cell's z (1-D)")
+    m = z.size
+    s, b = float(spread(z)), float(offset(z))
+    half_width = float(_st.t.ppf(0.975, m - 1)) * s / np.sqrt(m)
+    out = {
+        "m": int(m), "s": s,
+        "s_lo": s * float(_chi2_factor(m, 0.975)), "s_hi": s * float(_chi2_factor(m, 0.025)),
+        "b": b, "b_lo": b - half_width, "b_hi": b + half_width,
+    }
+    out["extra_spread"] = bool(out["s_lo"] > 1.00)
+    out["offset"] = bool(abs(b) >= Q1_OFFSET and (out["b_lo"] > 0 or out["b_hi"] < 0))
+    return out
+
+
+# ---------------------------------------------------------------- Q2 / Q3 (cascade), top-3 share, variant-driven
+
+Q2_ROWS = ("A", "B_T", "C_T", "B_P", "C_P", "BC", "D43")
+Q2_STEPS = (
+    (1, ("B_P", "C_P"), 4, "P"),   # four zones, border 37|38
+    (2, ("B_T", "C_T"), 4, "T"),   # four zones, border 39|40
+    (3, ("BC",), 3, None),         # three zones (A, BC, D)
+)
+
+
+def q2_cascade(hard):
+    """Q2 / Q3 cascade. hard: {cell: bool} for A, B_T, C_T, B_P, C_P, BC, D43. Walk in order, stop at the first hit:
+    (1) B_P and C_P both hard, (2) B_T and C_T both hard, (3) BC hard, (4) none (no hard middle). A and D43 are hard
+    or display by their own test. Returns step, zones (4 / 4 / 3 / None), middle rows, border ("P" iff step 1, "T" iff
+    step 2, else None), hard_rows (hard rows among A, the middle rows, D43) and idea_ends (no hard row)."""
+    missing = [c for c in Q2_ROWS if c not in hard]
+    if missing:
+        raise ValueError(f"q2_cascade: no verdict for {missing}")
+    h = {c: bool(hard[c]) for c in Q2_ROWS}
+    step, middle, zones, border = 4, [], None, None
+    for step_, rows, zones_, border_ in Q2_STEPS:
+        if all(h[r] for r in rows):
+            step, middle, zones, border = step_, list(rows), zones_, border_
+            break
+    hard_rows = [r for r in ["A"] + middle + ["D43"] if h[r]]
+    return {"step": step, "zones": zones, "middle": middle, "border": border,
+            "hard_rows": hard_rows, "idea_ends": not hard_rows}
+
+
+def top3_share(z):
+    """(share, indices): share = sum of the three largest (z - b)^2 over their total (b = mean), and the sample
+    indices of those three, largest first (ties: lower index first). A share above TOP3_FLAG is a flag, never a veto."""
+    z = np.asarray(z, dtype=float)
+    r2 = (z - z.mean(axis=-1, keepdims=True)) ** 2
+    idx = np.argsort(-r2, axis=-1, kind="stable")[..., :3]
+    return np.take_along_axis(r2, idx, axis=-1).sum(axis=-1) / r2.sum(axis=-1), idx
+
+
+def residual_correlation(z_b, z_c):
+    """Pearson correlation of the two cells' z - b over samples (Q3 prints it; report only)."""
+    db = np.asarray(z_b, dtype=float)
+    dc = np.asarray(z_c, dtype=float)
+    db = db - db.mean(axis=-1, keepdims=True)
+    dc = dc - dc.mean(axis=-1, keepdims=True)
+    return (db * dc).sum(axis=-1) / np.sqrt((db * db).sum(axis=-1) * (dc * dc).sum(axis=-1))
+
+
+def cell_cohort(z, ids, ref_mask, umax, carriers):
+    """One cell, pooled samples in use. z, ids, ref_mask: one value per sample; carriers: the sample IDs that are VCF
+    carriers of this cell (IDs not in use are ignored). Returns the pooled verdict with its numbers ("all"), the same
+    without the carriers ("no_carriers"), "variant_driven" (not hard with all samples, hard once the carriers are
+    removed), "hard" (the verdict with all samples: a variant-driven cell stays not hard), the top-3 share with the
+    three sample IDs and their carrier status, and Q1 with all samples and without carriers."""
+    z = np.asarray(z, dtype=float)
+    ref = np.asarray(ref_mask, dtype=bool)
+    ids = list(ids)
+    if z.ndim != 1 or ref.shape != z.shape or len(ids) != z.size:
+        raise ValueError("cell_cohort: z, ids and ref_mask must have one value per sample")
+    if len(set(ids)) != len(ids):
+        raise ValueError("cell_cohort: a sample ID is listed more than once")
+    carriers = set(carriers)
+    is_carrier = np.array([i in carriers for i in ids], dtype=bool)
+    keep_ = ~is_carrier
+    all_ = pooled_verdict(z, ref, umax)
+    no_car = pooled_verdict(z[keep_], ref[keep_], umax)
+    share, idx = top3_share(z)
+    return {
+        "all": all_,
+        "no_carriers": no_car,
+        "n_carriers": int(is_carrier.sum()),
+        "hard": all_["verdict"] == "hard",
+        "variant_driven": all_["verdict"] != "hard" and no_car["verdict"] == "hard",
+        "top3": {
+            "share": float(share),
+            "flag": bool(share > TOP3_FLAG),
+            "samples": [{"id": ids[i], "carrier": bool(is_carrier[i])} for i in idx.tolist()],
+        },
+        "q1_all": q1_describe(z),
+        "q1_no_carriers": q1_describe(z[keep_]),
+    }
+
+
+# ---------------------------------------------------------------- Q4 (rules (a) and (b))
+
+def c_e(m_ref):
+    """c_E = t_{0.3675*(m_ref-1)}(1 - 0.025/147) * sqrt(1 + 1.57/m_ref) (the 147 is the plan's literal)."""
+    return float(_st.t.ppf(1 - 0.025 / 147, 0.3675 * (m_ref - 1)) * np.sqrt(1 + 1.57 / m_ref))
+
+
+def q4_rule_a(z_E, ref_mask):
+    """Rule (a), vectorised. Constants (b_E, s_E*) = fit_robust(z_E of the REF samples in use); every sample in use
+    is scored: z_E' = (z_E - b_E)/s_E*; a sample fires iff |z_E'| > c_e(m_ref), m_ref = number of REF samples.
+    Returns {"b", "s_star", "m_ref", "cut", "z_prime", "fires" (per sample), "any" (per cohort)}."""
+    z = np.asarray(z_E, dtype=float)
+    ref = np.asarray(ref_mask, dtype=bool)
+    b, s_star = fit_robust(z[..., ref])
+    m_ref = int(ref.sum())
+    cut = c_e(m_ref)
+    zp = (z - b[..., None]) / s_star[..., None]
+    fires = np.abs(zp) > cut
+    return {"b": b, "s_star": s_star, "m_ref": m_ref, "cut": cut, "z_prime": zp, "fires": fires,
+            "any": fires.any(axis=-1)}
+
+
+def q4_rule_b(z_D43, z_D29, T4):
+    """Rule (b), vectorised: paired delete-one jackknife one-sided lower 95 % bound of s(D43)/s(D29),
+    exp(ln ratio - 1.645*SE_jk), SE_jk from l_i = ln s_D43(-i) - ln s_D29(-i); fires iff the bound is above T4.
+    Returns {"ratio", "se_jk", "lower", "T4", "fires"}."""
+    z43 = np.asarray(z_D43, dtype=float)
+    z29 = np.asarray(z_D29, dtype=float)
+    if z43.shape != z29.shape:
+        raise ValueError("q4_rule_b: D43 and D29 must hold the same samples")
+    ratio = spread(z43) / spread(z29)
+    se = _jackknife_se(_ln_sd_leave_one_out(z43) - _ln_sd_leave_one_out(z29))
+    lower = np.exp(np.log(ratio) - Z_Q4B * se)
+    return {"ratio": ratio, "se_jk": se, "lower": lower, "T4": T4, "fires": lower > T4}
+
+
+def q4_decision(z_E, z_D43, z_D29, ref_mask, T4, ids):
+    """Q4 for the samples in use (1-D arrays, one value per sample): D29 iff rule (a) or rule (b) fires, else D43
+    (the policy default, with E shown as a display row)."""
+    ids = list(ids)
+    a = q4_rule_a(z_E, ref_mask)
+    b = q4_rule_b(z_D43, z_D29, T4)
+    if a["z_prime"].ndim != 1 or len(ids) != a["z_prime"].size:
+        raise ValueError("q4_decision takes one cohort (1-D) and one ID per sample")
+    fired = [ids[i] for i in np.flatnonzero(a["fires"])]
+    rule_a = {"fires": bool(a["any"]), "samples": fired, "b_E": float(a["b"]), "s_E_star": float(a["s_star"]),
+              "m_ref": a["m_ref"], "c_E": a["cut"]}
+    rule_b = {"fires": bool(b["fires"]), "ratio": float(b["ratio"]), "se_jk": float(b["se_jk"]),
+              "lower": float(b["lower"]), "T4": float(T4)}
+    decision = "D29" if (rule_a["fires"] or rule_b["fires"]) else "D43"
+    return {"decision": decision, "E_display_row": decision == "D43", "rule_a": rule_a, "rule_b": rule_b}
+
+
+# ---------------------------------------------------------------- the M5 simulation (rerun at S3 with another n table)
+
+M5_BANDS = (
+    {"cell": "C_P", "s": 1.0, "kind": ">=", "limit": 0.97, "shift3": False},
+    {"cell": "C_P", "s": 1.7, "kind": "<=", "limit": 0.03, "shift3": False},
+    {"cell": "B_P", "s": 0.85, "kind": ">=", "limit": 0.60, "shift3": False},
+    {"cell": "B_P", "s": 1.0, "kind": "<=", "limit": 0.20, "shift3": False},
+    {"cell": "A", "s": 0.9, "kind": ">=", "limit": 0.80, "shift3": False},
+    {"cell": "A", "s": 1.2, "kind": "<=", "limit": 0.05, "shift3": False},
+    {"cell": "BC", "s": 1.5, "kind": ">=", "limit": 0.85, "shift3": False},
+    {"cell": "BC", "s": 1.9, "kind": "<=", "limit": 0.12, "shift3": False},
+    {"cell": "D43", "s": 1.2, "kind": ">=", "limit": 0.90, "shift3": False},
+    {"cell": "D43", "s": 1.6, "kind": "<=", "limit": 0.05, "shift3": False},
+    {"cell": "D29", "s": 1.0, "kind": "in", "limit": (0.40, 0.92), "shift3": True},   # 3 samples shifted by 4 SD
+)
+M5_M, M5_M_REF = 147, 77
+
+
+def _inside(kind, limit, p):
+    if kind == ">=":
+        return p >= limit
+    if kind == "<=":
+        return p <= limit
+    if kind == "in":
+        return limit[0] <= p <= limit[1]
+    raise ValueError(f"unknown band kind {kind!r}")
+
+
+def m5_check(n_ref, cohorts=2000, seed=20261113, rule=hard_mask):
+    """Control M5: for each band of M5_BANDS, `cohorts` made-up cohorts of m = 147 normal z with the planted s (the
+    first 77 stand for REF, the last 70 for TEST; for the shifted band 4 is added to the first three samples),
+    U_max = u_max(n_ref[cell]), P(hard) under `rule` (the pooled hard rule). Returns one dict per band with the band,
+    U_max, P(hard) and whether it is inside. Bands are never rewritten."""
+    rng = np.random.default_rng(seed)
+    ref = np.arange(M5_M) < M5_M_REF
+    out = []
+    for band in M5_BANDS:
+        um = float(u_max(np.asarray(n_ref[band["cell"]], dtype=float)))
+        z = rng.normal(0.0, band["s"], (cohorts, M5_M))
+        if band["shift3"]:
+            z[:, :3] += 4.0
+        p = float(np.mean(rule(z, ref, um)))
+        out.append({**band, "u_max": um, "cohorts": int(cohorts), "p_hard": p,
+                    "inside": bool(_inside(band["kind"], band["limit"], p))})
+    return out
