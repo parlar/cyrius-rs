@@ -178,6 +178,38 @@ PREDICTED (not run):
   way.
 - HG00423: not predicted.
 
+## Amendment 1 (2026-11-11, before any HPRC haplotype was typed)
+
+The script's self-test runs on GRCh38 and on made-up haplotypes only. Its first run found
+three faults in this record's definitions. No HPRC haplotype had been typed (only the one
+byte comparison listed under "Facts"). No check T0-T5 and no pass mark changes.
+
+1. **B3, a third related gene is in the window.** GRCh38 has CYP2D8P at about
+   chr22:42149885-42153544. The `Q6` probe hits it (3,713 aligned bases), so the reference
+   itself gave three copies and T1 could never pass. Measured on that run: minimap2's
+   gap-compressed divergence (`de`) is 0.094 for that hit, 0.042 for a CYP2D6 probe on
+   CYP2D7 or the reverse, 0 for a probe on its own gene. **Change: hits with `de` above
+   0.065 are dropped.** The number of hits dropped per haplotype is added to the T0 report
+   (information only).
+2. **B4, the other gene's probe misreads sites that sit next to a gap.** On GRCh38, read
+   through the other gene's probe, site 64 has an 8-base gap 2 bases away and the base read
+   is 8 bases off; site 7 has gaps inside its 16-base string. **Change: a hit's call at a
+   site is *clean* if the hit has no insertion or deletion within 20 bases of the site (for
+   sites 7 and 8: within 20 bases of either end of the string). If at least one covering hit
+   is clean, only clean calls count; if none is clean, all covering calls count. Agreement
+   gives the state, disagreement gives `c`.** T1's coordinate test is on the calls that
+   count.
+3. **B6, the patch rule contradicted planted case (iii).** As written, a flip at site 5
+   also made sites 3-4 a "patch" (a 2-site run at the end of the string), although they have
+   the state of the gene around them; the expected output said one patch, at site 5.
+   **Change: runs of at most 2 determined sites are set aside. The remaining runs, merged
+   when neighbours have the same state, are the segments; switches = segments minus 1. A
+   set-aside site is a patch only if its state differs from the segment it lies in (between
+   two runs of one segment, or beyond the outer end of the first or last segment). Set-aside
+   sites that lie between two different segments belong to the switch interval and are not
+   patches. A switch is the pair (last site of one segment, first site of the next).** The
+   three planted cases keep their expected output.
+
 ## Scope
 
 Output goes to `~/cyrius-research/structure-review/switch-truth/`. The script is
