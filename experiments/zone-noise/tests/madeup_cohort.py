@@ -177,3 +177,119 @@ def write_sample(out_dir, sample, *, site_file, bed, seed, depth=40, site_depth=
     if write_json_file:
         write_json(js, sample, total_cn_raw)
     return {"bam": bam, "json": js, "names": names}
+
+
+# ---------------------------------------------------------------- locus cohorts for the run-step rehearsal (tests/test_arms.py)
+#
+# A sample is reads over the D6 and the D7 locus only (no control windows: the tests write thin.json and in_use.tsv
+# themselves). Each locus has one fixed made-up template (random bases from LOCUS_TEMPLATE_SEED, the same for every
+# sample) carrying, at every site position, the allele of that locus (D6 alleles at the D6 positions, D7 alleles at the
+# D7 positions; the k-mers of sites 7-8 in full, the first listed allele). A read is a 150 bp piece of the template of
+# the locus it is placed at, so it shows that locus's allele at every site it spans. Read starts are drawn per site
+# segment from `numpy.random.default_rng(seed)`: Poisson count, uniform positions. The densities below (reads per bp per
+# locus that the 30x arm keeps) were fitted by least squares so that a plain sample's 30x n per cell is near the REF
+# means of pw/gb_plain147.tsv (A 220, B_T 230, C_T 355, B_P 178, C_P 395, BC 572, D43 394, D29 321, E 73 expected;
+# the real table: 220, 237, 361, 183, 396, 564, 382, 336, 102); the native density is that over q.
+
+LOCUS_READ_LEN = 150
+LOCUS_TEMPLATE_SEED = 20261111
+LOCUS_SEGMENTS = ((3, 8), (9, 37), (38, 39), (40, 73), (74, 82), (83, 96), (97, 116))
+LOCUS_DENSITY = (0.20, 0.17, 0.145, 0.155, 0.14, 0.13, 0.14)
+BC_SEGMENTS = (1, 2, 3)  # the segments of sites 9-73 (cells B_T, C_T, B_P, C_P, BC)
+
+
+def _segment_bounds(pos):
+    """[(lo, hi)] start-position intervals of the segments at one locus (pos: the 117 positions, 1-based)."""
+    out = []
+    for j, (a, b) in enumerate(LOCUS_SEGMENTS):
+        lo = pos[3] - LOCUS_READ_LEN - 50 if j == 0 else (pos[LOCUS_SEGMENTS[j - 1][1]] + pos[a]) // 2
+        hi = pos[116] + 50 if j == len(LOCUS_SEGMENTS) - 1 else (pos[b] + pos[LOCUS_SEGMENTS[j + 1][0]]) // 2
+        out.append((lo, hi))
+    return out
+
+
+def locus_layout(site_file):
+    """{"d6": {...}, "d7": {...}}: per locus the 117 positions, the template (`lo`, `seq`; 1-based position p is
+    seq[p - lo]) and the segment bounds."""
+    sites = site_table(site_file)
+    rng = np.random.default_rng(LOCUS_TEMPLATE_SEED)
+    out = {}
+    for locus, pcol, acol in (("d6", 1, 2), ("d7", 3, 4)):
+        pos = [s[pcol] for s in sites]
+        lo = pos[3] - LOCUS_READ_LEN - 200
+        hi = pos[116] + LOCUS_READ_LEN + 200
+        seq = list(_rand_bases(rng, hi - lo))
+        for s in sites:
+            p, allele = s[pcol], s[acol].split(",")[0]
+            if lo <= p and p + len(allele) <= hi:
+                seq[p - lo:p - lo + len(allele)] = list(allele)
+        out[locus] = {"pos": pos, "lo": lo, "seq": "".join(seq), "bounds": _segment_bounds(pos)}
+    return out
+
+
+def write_locus_sample(out_dir, sample, *, layout, seed, q=1.0, depth=1.0, d6_scale=1.0, d7_scale=1.0,
+                       d6_segment_scale=None, mirror=False, sm=None):
+    """Write `<out_dir>/<sample>.bam` (+ `.bai`) with reads over both loci; return the BAM path.
+
+    q: the made-up thinning of the sample (native density = density/q); depth: a multiplier of every density;
+    d6_scale, d7_scale: multipliers per locus (a positive: d6_scale 0.5; built the other way round: d7_scale 0.5);
+    d6_segment_scale: {segment index: multiplier} on the D6 locus only (a planted local D6 deficit);
+    mirror: every D6 read gets a D7 twin at the same offset from the nearest site (the D7 locus is not drawn on its
+    own), so D6 and D7 voters of a cell are nearly equal: counts far more regular than counting noise."""
+    rng = np.random.default_rng(seed)
+    sm = sample if sm is None else sm
+    seg_scale = d6_segment_scale or {}
+    used = set()
+    recs = []  # (pos0, name, flag, seq)
+
+    def add(locus, start1, name):
+        lay = layout[locus]
+        off = start1 - lay["lo"]
+        seq = lay["seq"][off:off + LOCUS_READ_LEN]
+        assert len(seq) == LOCUS_READ_LEN
+        recs.append((start1 - 1, name, int(rng.integers(0, 2)) * 0x10, seq))
+
+    for locus, scale in (("d6", d6_scale), ("d7", d7_scale)):
+        if mirror and locus == "d7":
+            continue
+        for j, (lo, hi) in enumerate(layout[locus]["bounds"]):
+            dens = LOCUS_DENSITY[j] * depth * scale / q * (seg_scale.get(j, 1.0) if locus == "d6" else 1.0)
+            n = int(rng.poisson(dens * (hi - lo)))
+            for x in np.sort(rng.integers(lo, hi, size=n)):
+                add(locus, int(x), _hex_name(rng, sample, used))
+                if mirror:
+                    p6, p7 = layout["d6"]["pos"], layout["d7"]["pos"]
+                    mid = int(x) + LOCUS_READ_LEN // 2
+                    i = min(range(3, 117), key=lambda k: abs(p6[k] - mid))
+                    add("d7", int(x) + p7[i] - p6[i], _hex_name(rng, sample, used))
+
+    header = {"HD": {"VN": "1.6", "SO": "coordinate"}, "SQ": [{"SN": "chr22", "LN": CHR22_LEN}],
+              "RG": [{"ID": "rg1", "SM": sm, "PL": "ILLUMINA"}]}
+    recs.sort(key=lambda r: (r[0], r[1]))
+    bam = f"{out_dir}/{sample}.bam"
+    with pysam.AlignmentFile(bam, "wb", header=header) as fh:
+        for pos0, nm, flag, seq in recs:
+            a = pysam.AlignedSegment(fh.header)
+            a.query_name = nm
+            a.flag = flag
+            a.reference_id = 0
+            a.reference_start = pos0
+            a.mapping_quality = 60
+            a.cigartuples = [(0, LOCUS_READ_LEN)]
+            a.query_sequence = seq
+            a.query_qualities = pysam.qualitystring_to_array("I" * LOCUS_READ_LEN)
+            a.set_tag("RG", "rg1")
+            fh.write(a)
+    pysam.index(bam)
+    return bam
+
+
+def inflated_n_gb(bam, site_file, q, *, bam_name, factor):
+    """A made-up n_gb source for the R3 stop: the real one (analysis.gene_blind_n_gb), with every count of the sample
+    whose BAM file is named `bam_name` multiplied by `factor` (rounded). Module-level, so a process pool can pickle it."""
+    import analysis
+    gb30, gbnat = analysis.gene_blind_n_gb(bam, site_file, q)
+    if bam.endswith("/" + bam_name):
+        gb30 = {c: int(round(v * factor)) for c, v in gb30.items()}
+        gbnat = {c: int(round(v * factor)) for c, v in gbnat.items()}
+    return gb30, gbnat

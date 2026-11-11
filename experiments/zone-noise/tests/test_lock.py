@@ -1,9 +1,9 @@
 """Control R9 (the seal): `lock.py` make / check / ledger / amend, on throw-away git repositories (made-up files only).
 
 Every repository here is built inside a pytest temp dir. No test runs a git command that changes state on the real
-repository, and no test passes the real repository root to a lock.py function (the guard in `_git` and `_tmp_repo`
-refuses it; the module fixture `_real_repo_untouched` compares the real repository's HEAD, refs and local config
-before and after the module).
+repository, and no test passes the real repository root to a lock.py function (the guard in `_git` refuses it; the module fixture `_real_repo_untouched`
+compares what a test could have caused in the real repository: its local config, the branch its HEAD names and the
+files lock.py and analysis.py write, before and after the module).
 """
 import hashlib
 import json
@@ -142,19 +142,35 @@ def repo(_template, tmp_path):
     return r
 
 
+# The files a test could create or change in the real repository if a temp-repo guard failed (analysis.py and lock.py
+# write only these, all under experiments/zone-noise/).
+REAL_WATCHED = [LOCK_JSON, LEDGER, RUN_HASHES] + RESULTS + ["experiments/zone-noise/s4_results.json",
+                                                            "experiments/zone-noise/result.json"]
+
+
+def real_repo_snapshot():
+    """What a test could have caused in the real repository: the local git config, the branch this worktree's HEAD
+    names, and the bytes (or absence) of the files that lock.py and analysis.py write. Commits and refs are NOT
+    compared: other processes may commit to the real repository while the tests run; the guard `_guard` (every git
+    helper of the tests) and the refusal of the real root in the run-step tests are what keep the tests off it."""
+    env = _clean_env()
+    out = []
+    for args in (["symbolic-ref", "-q", "HEAD"], ["config", "--local", "--list"]):
+        r = subprocess.run(["git", "--no-optional-locks", "-C", str(REAL_ROOT), *args], capture_output=True, text=True, env=env)
+        out.append((args[0], r.returncode, r.stdout))
+    for rel in REAL_WATCHED:
+        p = REAL_ROOT / rel
+        out.append((rel, _sha(p) if p.is_file() else None))
+    return out
+
+
 @pytest.fixture(scope="module", autouse=True)
 def _real_repo_untouched():
-    def snap():
-        env = _clean_env()
-        out = []
-        for args in (["rev-parse", "HEAD"], ["symbolic-ref", "-q", "HEAD"], ["for-each-ref", "--format=%(refname) %(objectname)"],
-                     ["config", "--local", "--list"], ["stash", "list"]):
-            r = subprocess.run(["git", "--no-optional-locks", "-C", str(REAL_ROOT), *args], capture_output=True, text=True, env=env)
-            out.append((args[0], r.returncode, r.stdout))
-        return out
-    before = snap()
+    before = real_repo_snapshot()
     yield
-    assert snap() == before, "the real repository's HEAD, refs, config or stash changed during test_lock"
+    after = real_repo_snapshot()
+    changed = [b[0] for b, a in zip(before, after) if b != a]
+    assert not changed, f"the real repository changed during the tests: {changed}"
 
 
 def _run_cli(*args):
@@ -200,8 +216,10 @@ def test_sealed_fresh_freeze(repo):
     assert r.stdout.splitlines() == ["R9 check: step 1 ok", "R9 check: step 2 ok", "R9 check: step 3 ok",
                                      "R9 check: step 4 ok", "R9 check: sealed"], r.stdout
     assert _tree_snapshot(repo) == before, "check changed a file of the repository (or its .git)"
-    print(f"R9 sealed: 1 case checked; steps ok {res.passed}; command exit {r.returncode}; "
+    cases = 1
+    print(f"R9 sealed: {cases} case checked; steps ok {res.passed}; command exit {r.returncode}; "
           f"{len(before)} files unchanged by check")
+    assert cases == 1 and len(before) > 0
 
 
 # ---------------------------------------------------------------- step 1
@@ -234,10 +252,32 @@ def test_step1_can_fail(tmp_path):
     _commit(d, "code: drop the lock")
     (d / LOCK_JSON).write_bytes(keep)
     _commit(d, "freeze: again", LOCK_JSON)
-    _fails(d, 1, "2 commits added")
+    _fails(d, 1, "2 commits added", "refs/heads/main")
     cases += 1
     print(f"R9 step 1: {cases} failing cases checked (message, untracked lock, not an ancestor, added twice); all fail at step 1")
     assert cases == 4
+
+
+def test_step1_second_freeze_on_another_branch(tmp_path):
+    """A second `freeze:` commit that adds lock.json on ANOTHER branch (not an ancestor of HEAD): `--all` sees it, and
+    the refusal names the refs that contain each adding commit."""
+    r = tmp_path / "r"
+    f_main = _build_frozen(r)
+    _git(r, "checkout", "-q", "-b", "other", "HEAD~1")  # the code commit, without the freeze (its files leave the tree)
+    for rel in RESULTS:
+        _write(r, rel, '{"x": 2}\n')
+    _write(r, RUN_HASHES, RUN_HEADER + "".join(RUN_ROWS))
+    lock.make_lock(r)
+    f_other = _commit(r, "freeze: a second freeze on another branch")
+    _git(r, "checkout", "-q", "main")
+    assert _git(r, "rev-parse", "HEAD").stdout.strip() == f_main
+    res = _fails(r, 1, "2 commits added", "not unique")
+    named = {}
+    for sha, ref in ((f_main, "refs/heads/main"), (f_other, "refs/heads/other")):
+        part = f"{sha[:12]} (in {ref})"
+        named[ref] = part in res.reason
+    print(f"R9 step 1 second freeze on another branch: 1 case checked; refused at step 1; refs named per adding commit: {named}")
+    assert named == {"refs/heads/main": True, "refs/heads/other": True}, res.reason
 
 
 # ---------------------------------------------------------------- step 2
@@ -276,7 +316,9 @@ def test_step2_new_or_deleted_test_file(_template, tmp_path):
     _git(gone, "rm", "-q", "--", TESTS[1])
     _commit(gone, "code: drop a test")
     _fails(gone, 2, TESTS[1])
-    print("R9 step 2 test-file set: 2 cases checked (a tracked test file added after the freeze, a locked test file removed); both fail at step 2")
+    cases = 2
+    print(f"R9 step 2 test-file set: {cases} cases checked (a tracked test file added after the freeze, a locked test file removed); both fail at step 2")
+    assert cases == 2
 
 
 def test_step2_run_hashes_rows(_template, tmp_path):
@@ -295,14 +337,14 @@ def test_step2_run_hashes_rows(_template, tmp_path):
     _write(r, RUN_HASHES, txt)
     _commit(r, "code: drop a row", RUN_HASHES)
     outcomes["removed"] = _fails(r, 2, "run_hashes.tsv", "count").reason
-    # appended TEST rows pass
+    # TEST rows while the ledger is fresh: test BAMs were counted before `started` (committed, so step 3 is clean)
     r = tmp_path / "appended"
     shutil.copytree(_template, r)
     _append(r, RUN_HASHES, "T1\tTEST\tT1.raw.tsv\t" + "6" * 64 + "\nT2\tTEST\tT2.raw.tsv\t" + "7" * 64 + "\n")
     _commit(r, "result: test rows", RUN_HASHES)
-    _sealed(r)
-    outcomes["appended"] = "sealed"
-    print(f"R9 step 2 run_hashes rows: {len(outcomes)} cases checked; changed and removed fail at step 2, appended TEST rows pass: {sorted(outcomes)}")
+    outcomes["appended"] = _fails(r, 2, "run_hashes.tsv", "2 TEST row(s)", "fresh").reason
+    print(f"R9 step 2 run_hashes rows: {len(outcomes)} cases checked; changed, removed and TEST rows before `started` all fail at step 2: "
+          f"{sorted(outcomes)}")
     assert len(outcomes) == 3
 
 
@@ -468,7 +510,8 @@ def test_step3_can_fail(_template, tmp_path):
     _fails(r, 3, "experiments/zone-noise/scratch.txt")
     cases += 1
     r = fresh("zn_modified")
-    _append(r, RUN_HASHES, "T1\tTEST\tT1.raw.tsv\t" + "6" * 64 + "\n")  # step 2 passes (TEST row), not committed
+    lines = (r / RUN_HASHES).read_text().splitlines(keepends=True)
+    _write(r, RUN_HASHES, lines[0] + "".join(reversed(lines[1:])))  # rows reordered: step 2 passes (same locked rows), not committed
     _fails(r, 3, RUN_HASHES)
     cases += 1
     r = fresh("crate_untracked")
@@ -549,7 +592,8 @@ def test_order_lowest_step_reported(_template, tmp_path):
     # steps 1 and 4 would fail: freeze message wrong and a committed started line
     r = tmp_path / "s14"
     _build_frozen(r, freeze_msg="code: not a freeze")
-    lock.ledger_started(r)
+    head = _git(r, "rev-parse", "HEAD").stdout.strip()
+    _append(r, LEDGER, f"started\t{head}\t{_sha(r / LOCK_JSON)}\n")  # by hand: ledger_started refuses an unsealed repository
     _commit(r, "result: x", LEDGER)
     _fails(r, 1, "freeze:")
     cases += 1
@@ -570,27 +614,32 @@ def test_ledger_started_finished(repo):
     assert lock.ledger_state(repo) == "fresh"
     head = _git(repo, "rev-parse", "HEAD").stdout.strip()
     lock_sha = _sha(repo / LOCK_JSON)
+    refusals = 0
     with pytest.raises(lock.LockError, match="started"):
         lock.ledger_finished(repo)  # finished without started
+    refusals += 1
     assert (repo / LEDGER).read_text() == LEDGER_HEADER
     lock.ledger_started(repo)
     assert lock.ledger_state(repo) == "started"
     lines = (repo / LEDGER).read_text().splitlines()
     assert lines[1].split("\t") == ["started", head, lock_sha], lines
-    with pytest.raises(lock.LockError, match="header"):
-        lock.ledger_started(repo)  # a second started
+    with pytest.raises(lock.LockError, match="seal does not hold"):
+        lock.ledger_started(repo)  # a second started (the uncommitted ledger line fails the seal before the state check)
+    refusals += 1
     lock.ledger_finished(repo)
     assert lock.ledger_state(repo) == "finished"
     raw = (repo / LEDGER).read_bytes()
     assert raw == (LEDGER_HEADER + f"started\t{head}\t{lock_sha}\nfinished\t{head}\t{lock_sha}\n").encode()
     with pytest.raises(lock.LockError):
         lock.ledger_started(repo)
+    refusals += 1
     with pytest.raises(lock.LockError):
         lock.ledger_finished(repo)
+    refusals += 1
     assert (repo / LEDGER).read_bytes() == raw, "a refused ledger call changed the ledger"
     print(f"R9 ledger: fresh -> started -> finished with {len(raw.decode().splitlines()) - 1} lines after the header; "
-          "4 refusals checked (finished before started, second started, started and finished after finished); ledger unchanged by refusals")
-    assert len(raw.decode().splitlines()) - 1 == 2
+          f"{refusals} refusals checked (finished before started, second started, started and finished after finished); ledger unchanged by refusals")
+    assert len(raw.decode().splitlines()) - 1 == 2 and refusals == 4
 
 
 def test_ledger_finished_refuses_changed_lock(repo):
@@ -604,7 +653,9 @@ def test_ledger_finished_refuses_changed_lock(repo):
         lock.ledger_finished(repo)
     assert (repo / LEDGER).read_bytes() == before
     assert lock.ledger_state(repo) == "started"
-    print("R9 ledger finished after a lock change: 1 case checked; refused, state stays started (the test half is spent)")
+    cases = 1
+    print(f"R9 ledger finished after a lock change: {cases} case checked; refused, state stays started (the test half is spent)")
+    assert cases == 1
 
 
 def test_ledger_finished_refuses_moved_head(repo):
@@ -615,7 +666,9 @@ def test_ledger_finished_refuses_moved_head(repo):
         lock.ledger_finished(repo)
     assert (repo / LEDGER).read_bytes() == before
     assert lock.ledger_state(repo) == "started"
-    print("R9 ledger finished after HEAD moved: 1 case checked; refused, state stays started")
+    cases = 1
+    print(f"R9 ledger finished after HEAD moved: {cases} case checked; refused, state stays started")
+    assert cases == 1
 
 
 def test_amend_refused_after_started(repo):
@@ -625,7 +678,9 @@ def test_amend_refused_after_started(repo):
     with pytest.raises(lock.LockError, match="ledger"):
         lock.amend(repo, CODE[2], "fix during the sealed run")
     assert (repo / LOCK_JSON).read_bytes() == before
-    print("R9 amend after started: 1 case checked; refused, lock.json unchanged")
+    cases = 1
+    print(f"R9 amend after started: {cases} case checked; refused, lock.json unchanged")
+    assert cases == 1
 
 
 def test_ledger_bad_ledgers_are_spent(repo):
@@ -666,6 +721,76 @@ def test_ledger_bad_ledgers_are_spent(repo):
     assert not not_spent, not_spent
     assert len(states) == 15
     assert good_states == {"fresh": "fresh", "started": "started", "finished": "finished"}
+
+
+def test_ledger_started_refuses_unsealed(_template, tmp_path):
+    """ledger_started runs the seal itself: on a repository where check fails it refuses and writes nothing."""
+    cases = 0
+    r = tmp_path / "untracked"
+    shutil.copytree(_template, r)
+    _write(r, "experiments/zone-noise/scratch.txt", "x\n")
+    before = (r / LEDGER).read_bytes()
+    with pytest.raises(lock.LockError, match=r"seal does not hold.*STOP: R9 \(step 3\)"):
+        lock.ledger_started(r)
+    assert (r / LEDGER).read_bytes() == before and lock.ledger_state(r) == "fresh"
+    cases += 1
+    r = tmp_path / "changed_code"
+    shutil.copytree(_template, r)
+    _append(r, CODE[2], "changed\n")
+    _commit(r, "code: change after the freeze", CODE[2])
+    with pytest.raises(lock.LockError, match=r"seal does not hold.*STOP: R9 \(step 2\)"):
+        lock.ledger_started(r)
+    assert (r / LEDGER).read_bytes() == before and lock.ledger_state(r) == "fresh"
+    cases += 1
+    print(f"R9 ledger_started on an unsealed repository: {cases} cases checked (step 3 and step 2 failing); refused, ledger unchanged")
+    assert cases == 2
+
+
+def test_check_unexpected_errors_are_one_line_stops(_template, tmp_path, monkeypatch):
+    """An exception that is not a LockError fails its step with a one-line `STOP: R9` reason (no traceback), and a git
+    failure with several lines of stderr is flattened to one line."""
+    cases = 0
+    # (a) a step raising an unexpected multi-line error
+    r = tmp_path / "a"
+    shutil.copytree(_template, r)
+    def boom(_repo):
+        raise ValueError("first line\nsecond line")
+    monkeypatch.setattr(lock, "_step3", boom)
+    res = _fails(r, 3, "ValueError", "first line", "second line")
+    assert len(res.lines()[-1].splitlines()) == 1 and "\n" not in res.reason, res.reason
+    monkeypatch.undo()
+    cases += 1
+    # (b) a locked file that cannot be read (PermissionError inside step 2)
+    r = tmp_path / "b"
+    shutil.copytree(_template, r)
+    p = r / RESULTS[0]
+    p.chmod(0)
+    try:
+        if os.access(p, os.R_OK):  # running as root: the file stays readable; fail loudly rather than skip
+            pytest.fail("cannot make a file unreadable here (running as root?)")
+        res = _fails(r, 2, "PermissionError")
+        assert "\n" not in res.reason
+    finally:
+        p.chmod(0o644)
+    cases += 1
+    # (c) a corrupt object: `git show F:lock.json` fails with several lines of stderr
+    r = tmp_path / "c"
+    shutil.copytree(_template, r)
+    blob = _git(r, "rev-parse", f"HEAD:{LOCK_JSON}").stdout.strip()
+    obj = r / ".git" / "objects" / blob[:2] / blob[2:]
+    obj.chmod(0o644)
+    obj.write_bytes(b"garbage")
+    raw = subprocess.run(["git", "-C", str(r), "show", f"HEAD:{LOCK_JSON}"], capture_output=True, text=True, env=_clean_env())
+    stderr_lines = len(raw.stderr.strip().splitlines())
+    assert raw.returncode != 0 and stderr_lines >= 2, raw.stderr
+    res = _fails(r, 2, "git show", "corrupt")
+    assert "\n" not in res.reason and len(res.lines()[-1].splitlines()) == 1, res.reason
+    cli = _run_cli("check", "--repo", str(r))
+    assert cli.returncode == 2 and cli.stdout.splitlines()[-1].startswith("STOP: R9 (step 2): ") and "Traceback" not in cli.stdout + cli.stderr
+    cases += 1
+    print(f"R9 check unexpected errors: {cases} cases checked (an unexpected multi-line error, an unreadable locked file, "
+          f"a corrupt object with {stderr_lines} lines of git stderr); each is a one-line STOP at its step")
+    assert cases == 3
 
 
 # ---------------------------------------------------------------- make

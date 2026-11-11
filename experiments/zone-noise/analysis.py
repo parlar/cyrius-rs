@@ -6,15 +6,32 @@ verbatim copy of the frozen H6 `zone_counts_from` (plan A5, M3). It also holds t
 of Q1-Q4 (plan section 2, E7) and the M5 simulation, as pure numpy/scipy functions that open no file; and the Q5 cut
 and cross-fit alarm count, the baseline B0 (section 9), the arithmetic of controls R3, R5, R6, R7, R8, R10 (section 8)
 and the PASS gate under "Unresolved at lock" U2. Importing it has no side effects.
+
+The run steps (section 12 steps 4-6) wire those functions into three commands:
+  analysis.py --arm ref  --repo <root> --cohort <tsv> --positives <tsv> --s2a-dir <dir> --run-dir <dir> [--jobs N] [--restart]
+  analysis.py --arm test --repo <root> --cohort <tsv> --run-dir <dir> [--jobs N]
+  analysis.py --s5       --repo <root> --run-dir <dir>
+  optional: --split, --carriers, --site-file, --out-dir, --noise-counts (defaults derived from --repo)
+Exit status: 0 done; 2 a stop (`STOP: <control>: <reason>` lines; results written first where the plan says so);
+1 any other error or a refusal (`ERROR: ...` on stderr).
 """
+import argparse
 import collections
+import concurrent.futures
+import csv
 import gzip
 import hashlib
 import json
+import multiprocessing
+import os
+import subprocess
+import sys
 import types
 
 import numpy as np
 from scipy import stats as _st
+
+import lock
 
 NAMES_FORMAT = "zone-noise-names-v1"
 N_SITES = 117
@@ -1175,3 +1192,1096 @@ def pass_gate(k_ref, final_hard, q5, r6, r7, q4_result, ref_layout, pooled_layou
             cond[f"r6_label_{key}_below_0_9"] = bool(r6row["label"][key]["below_0_9"])
         rows.append({"cell": cell, "conditions": cond, "may_touch_pass": False, "reason": U2_REASON})
     return {"status": "run" if rows else "no row", "rows": rows}
+
+
+# ================================================================ the run steps S3, S4, S5 (section 12 steps 4-6)
+#
+# Everything above is pure. The functions below read and write files and run `noise_counts`. Per-sample counts go only
+# into the run-dir tables; stdout and the JSON results carry cohort-level numbers and sample IDs where the plan asks
+# for IDs, and nothing per site.
+
+SITE_FILE_REL = "cyrius-rs/data/CYP2D6_SNP_38.txt"
+CRATE_REL = "cyrius-rs"
+NOISE_COUNTS_REL = "cyrius-rs/target/release/examples/noise_counts"
+OUT_DIR_REL = os.path.dirname(lock.LOCK_JSON)          # experiments/zone-noise
+THIN_JSON = os.path.basename(lock.RESULTS[2])          # thin.json
+FLIPS_JSON = os.path.basename(lock.RESULTS[1])         # flips.json
+REF_RESULTS_JSON = os.path.basename(lock.RESULTS[0])   # ref_results.json
+RUN_HASHES_TSV = os.path.basename(lock.RUN_HASHES)     # run_hashes.tsv
+LOCK_NAME = os.path.basename(lock.LOCK_JSON)           # lock.json
+S4_RESULTS_JSON = "s4_results.json"
+RESULT_JSON = "result.json"
+TABLES = {"ref": "tables_ref.tsv", "test": "tables_test.tsv"}
+EXTRAS = {"ref": "extras_ref.tsv", "test": "extras_test.tsv"}
+NAMES_SUFFIX = ".names.json.gz"
+
+POS_MIN = 15                                           # A1 / section 10: fewer than 15 positives in use: R2 cannot run
+ARM_GROUPS = {"ref": ("REF", "POS"), "test": ("TEST",)}
+ARMS = ("30x", "native")
+COUNT_KEYS = ("k", "n", "k_a", "n_a", "k_b", "n_b", "k_plant", "n_plant")
+TABLE_COLUMNS = ("sample", "group", "arm", "cell") + COUNT_KEYS + ("n_gb",)
+EXTRAS_COLUMNS = ("sample", "group", "r4_30x", "r4_native", "shared_T", "min_n_T", "shared_P", "min_n_P")
+SIGN_CELLS = ("A", "B_T", "C_T", "D43")
+SHARING_PAIRS = {"T": ("B_T", "C_T"), "P": ("B_P", "C_P")}
+M5_RERUN_COHORTS = 2000
+STOP_STATUS = 2
+PASS_SENTENCE = ("No row may touch PASS by this record until the owner fixes the reading of the R6 label "
+                 "(Unresolved at lock U2).")
+U1_NOTE = ("the plan does not say what follows a failed M5 rerun (Unresolved at lock U1): the run stops here for a "
+           "look by the owner")
+
+
+class RunError(Exception):
+    """A refusal or a broken input of a run step (exit status 1, `ERROR: ...`)."""
+
+
+class ArmRefusal(RunError):
+    """A per-sample step was asked to read a sample of a group its arm may not read (E0, R9)."""
+
+
+# ---------------------------------------------------------------- small file helpers
+
+def _flat(text):
+    return " | ".join(part.strip() for part in str(text).splitlines() if part.strip())
+
+
+def _jsonable(x):
+    if isinstance(x, dict):
+        return {str(k): _jsonable(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [_jsonable(v) for v in x]
+    if isinstance(x, np.ndarray):
+        return _jsonable(x.tolist())
+    if isinstance(x, (bool, np.bool_)):
+        return bool(x)
+    if isinstance(x, (int, np.integer)):
+        return int(x)
+    if isinstance(x, (float, np.floating)):
+        x = float(x)
+        return x if np.isfinite(x) else None
+    return x
+
+
+def dump_json(obj) -> bytes:
+    """The bytes of every JSON result file: sorted keys, indent 1, LF, a final newline (non-finite numbers -> null)."""
+    return (json.dumps(_jsonable(obj), sort_keys=True, indent=1) + "\n").encode()
+
+
+def _write_bytes(path, data):
+    with open(path, "wb") as fh:
+        fh.write(data)
+
+
+def _sha256_file(path):
+    with open(path, "rb") as fh:
+        return hashlib.sha256(fh.read()).hexdigest()
+
+
+def _read_rows(path, columns):
+    """Rows of a tab-separated table with a header line (dicts); the listed columns must exist."""
+    with open(path, newline="") as fh:
+        reader = csv.DictReader(fh, delimiter="\t")
+        header = reader.fieldnames or []
+        rows = list(reader)
+    missing = [c for c in columns if c not in header]
+    if missing:
+        raise RunError(f"{path}: missing column(s) {missing}")
+    return rows
+
+
+def _tsv_bytes(columns, rows):
+    return "".join("\t".join(str(x) for x in r) + "\n" for r in [list(columns)] + rows).encode()
+
+
+# ---------------------------------------------------------------- inputs: split, positives, in-use list, carriers, cohort
+
+def read_split(path):
+    """{sample: "REF" | "TEST"} from the split TSV (columns sample, half)."""
+    out = {}
+    for r in _read_rows(path, ["sample", "half"]):
+        if r["sample"] in out:
+            raise RunError(f"{path}: sample {r['sample']} listed twice")
+        if r["half"] not in ("REF", "TEST"):
+            raise RunError(f"{path}: half {r['half']!r} of {r['sample']} is not REF or TEST")
+        out[r["sample"]] = r["half"]
+    return out
+
+
+def read_positives(path):
+    out = [r["sample"] for r in _read_rows(path, ["sample"])]
+    if len(set(out)) != len(out):
+        raise RunError(f"{path}: a positive is listed twice")
+    return out
+
+
+def read_in_use(path):
+    """{sample: {"role", "half", "in_use"}} from the in_use.tsv of gene_blind.py s2a."""
+    out = {}
+    for r in _read_rows(path, ["sample", "role", "half", "in_use"]):
+        if r["sample"] in out:
+            raise RunError(f"{path}: sample {r['sample']} listed twice")
+        if r["in_use"] not in ("0", "1"):
+            raise RunError(f"{path}: in_use {r['in_use']!r} of {r['sample']} is not 0 or 1")
+        out[r["sample"]] = {"role": r["role"], "half": r["half"], "in_use": r["in_use"] == "1"}
+    return out
+
+
+def sample_groups(split, positives, in_use):
+    """The samples in use per group: {"REF": [...], "TEST": [...], "POS": [...]} (sorted), and the set-aside counts.
+    Every plain sample of the split and every positive must be in the in-use list with the matching role and half."""
+    both = sorted(set(split) & set(positives))
+    if both:
+        raise RunError(f"sample(s) both plain and positive: {', '.join(both)}")
+    problems = []
+    for s in sorted(set(split) | set(positives)):
+        u = in_use.get(s)
+        role, half = ("plain", split[s]) if s in split else ("positive", "-")
+        if u is None:
+            problems.append(f"{s} not in the in-use list")
+        elif (u["role"], u["half"]) != (role, half):
+            problems.append(f"{s}: role/half {u['role']}/{u['half']} in the in-use list, {role}/{half} expected")
+    extra = sorted(set(in_use) - set(split) - set(positives))
+    if extra:
+        problems.append(f"{len(extra)} sample(s) of the in-use list are neither in the split nor positives")
+    if problems:
+        raise RunError("sample lists disagree: " + "; ".join(problems[:10]))
+    groups = {
+        "REF": sorted(s for s, h in split.items() if h == "REF" and in_use[s]["in_use"]),
+        "TEST": sorted(s for s, h in split.items() if h == "TEST" and in_use[s]["in_use"]),
+        "POS": sorted(s for s in positives if in_use[s]["in_use"]),
+    }
+    aside = {
+        "REF": sum(1 for s, h in split.items() if h == "REF" and not in_use[s]["in_use"]),
+        "TEST": sum(1 for s, h in split.items() if h == "TEST" and not in_use[s]["in_use"]),
+        "POS": sum(1 for s in positives if not in_use[s]["in_use"]),
+    }
+    return groups, aside
+
+
+def read_carriers(path):
+    """{cell: set of sample IDs} for every cell of CELL_ORDER (empty set if none), from the carrier list (sample, cell)."""
+    out = {c: set() for c in CELL_ORDER}
+    for r in _read_rows(path, ["sample", "cell"]):
+        if r["cell"] not in out:
+            raise RunError(f"{path}: unknown cell {r['cell']!r}")
+        out[r["cell"]].add(r["sample"])
+    return out
+
+
+def read_cohort(path, samples):
+    """{sample: BAM path} for the listed samples only. The other rows' paths are never looked at (no path is built for
+    a sample of a group the arm may not read)."""
+    wanted = set(samples)
+    out = {}
+    for r in _read_rows(path, ["sample", "bam", "json"]):
+        if r["sample"] not in wanted:
+            continue
+        if r["sample"] in out:
+            raise RunError(f"{path}: sample {r['sample']} listed twice")
+        out[r["sample"]] = r["bam"]
+    missing = sorted(wanted - set(out))
+    if missing:
+        raise RunError(f"{path}: no row for {len(missing)} sample(s): {', '.join(missing[:10])}")
+    return out
+
+
+def read_thin(path, samples):
+    """{sample: q_s} from thin.json for the listed samples; every q_s a number in (0, 1]."""
+    with open(path) as fh:
+        thin = json.load(fh)
+    out = {}
+    for s in samples:
+        q = thin.get(s, {}).get("q_s") if isinstance(thin.get(s), dict) else None
+        if isinstance(q, bool) or not isinstance(q, (int, float)) or not 0 < q <= 1:
+            raise RunError(f"{path}: no valid q_s for {s} ({q!r})")
+        out[s] = float(q)
+    return out
+
+
+# ---------------------------------------------------------------- the guard and the per-sample step
+
+def guard(arm, group):
+    """E0 / R9: the arm refuses a sample of a group it may not read (`ref`: REF and POS; `test`: TEST)."""
+    allowed = ARM_GROUPS.get(arm)
+    if allowed is None or group not in allowed:
+        raise ArmRefusal(f"the {arm!r} arm may not read a sample of group {group!r} (allowed: {allowed})")
+
+
+def gene_blind_n_gb(bam, site_file, q):
+    """n_gb per cell at q and native, from gene_blind.site_names and gene_blind.cell_counts (the same thinning)."""
+    import gene_blind  # imported here: gene_blind imports this module
+    sets = gene_blind.site_names(bam, site_file)
+    return gene_blind.cell_counts(sets, q), gene_blind.cell_counts(sets, 1.0)
+
+
+def count_sample(task):
+    """One sample of an arm (runs in a worker process). task: dict with arm, sample, group, bam, names_out, binary,
+    site_file, q_s, n_gb_fn (None: gene_blind_n_gb). The guard runs first; any failure names the sample."""
+    guard(task["arm"], task["group"])
+    try:
+        return _count_sample(task)
+    except Exception as e:  # noqa: BLE001 - re-raised naming the sample; no zero fill
+        msg = _flat(f"{type(e).__name__}: {e}")
+        for p in (task["bam"], task["names_out"]):
+            msg = msg.replace(str(p), os.path.basename(str(p)))
+        raise RuntimeError(f"sample {task['sample']} ({task['group']}): {msg}") from None
+
+
+def _count_sample(task):
+    sample, q = task["sample"], task["q_s"]
+    out = task["names_out"]
+    r = subprocess.run([str(task["binary"]), "--bam", str(task["bam"]), "--sample", sample, "--out", str(out)],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError(f"noise_counts exited with status {r.returncode}: {_flat(r.stderr)}")
+    sha = _sha256_file(out)
+    names = load_names(out)
+    if names["sample"] != sample:
+        raise ValueError(f"names file says sample {names['sample']!r}")
+    n_gb_fn = task.get("n_gb_fn") or gene_blind_n_gb
+    gb30, gbnat = n_gb_fn(task["bam"], task["site_file"], q)
+    tables = {"30x": sample_table(names, q), "native": sample_table(names, 1.0)}
+    for arm, gb in (("30x", gb30), ("native", gbnat)):
+        for cell in CELL_ORDER:
+            tables[arm][cell]["n_gb"] = int(gb[cell])
+    return {
+        "sample": sample, "group": task["group"], "names_file": os.path.basename(str(out)), "sha256": sha,
+        "tables": tables,
+        "r4": {"30x": count_differences(names, q), "native": count_differences(names, 1.0)},
+        "sharing": {lay: sharing(names, b, c, q) for lay, (b, c) in SHARING_PAIRS.items()},
+    }
+
+
+def _map_samples(tasks, jobs):
+    """count_sample over the tasks, in order; jobs > 1 uses a spawn process pool (closed before returning). The first
+    failure aborts the arm: pending samples are cancelled and the error is raised."""
+    if jobs < 1:
+        raise RunError("--jobs must be at least 1")
+    if jobs == 1:
+        return [count_sample(t) for t in tasks]
+    ctx = multiprocessing.get_context("spawn")
+    with concurrent.futures.ProcessPoolExecutor(max_workers=jobs, mp_context=ctx) as ex:
+        futures = [ex.submit(count_sample, t) for t in tasks]
+        try:
+            return [f.result() for f in futures]
+        except BaseException:
+            for f in futures:
+                f.cancel()
+            raise
+
+
+def _tasks(arm, groups_samples, bams, q, run_dir, binary, site_file, n_gb_fn):
+    tasks = []
+    for group, samples in groups_samples:
+        for s in samples:
+            guard(arm, group)
+            tasks.append({"arm": arm, "sample": s, "group": group, "bam": bams[s],
+                          "names_out": os.path.join(run_dir, s + NAMES_SUFFIX), "binary": binary,
+                          "site_file": site_file, "q_s": q[s], "n_gb_fn": n_gb_fn})
+    return tasks
+
+
+# ---------------------------------------------------------------- the run-dir tables
+
+def table_bytes(results):
+    """tables_*.tsv: one row per (sample, arm, cell), samples sorted, arms 30x then native, cells in CELL_ORDER."""
+    rows = []
+    for r in sorted(results, key=lambda x: x["sample"]):
+        for arm in ARMS:
+            for cell in CELL_ORDER:
+                t = r["tables"][arm][cell]
+                rows.append([r["sample"], r["group"], arm, cell] + [int(t[k]) for k in COUNT_KEYS + ("n_gb",)])
+    return _tsv_bytes(TABLE_COLUMNS, rows)
+
+
+def extras_bytes(results):
+    """extras_*.tsv: per sample the R4 differing-cell counts (both arms) and the sharing counts of (B_T, C_T), (B_P, C_P)."""
+    rows = []
+    for r in sorted(results, key=lambda x: x["sample"]):
+        rows.append([r["sample"], r["group"], int(r["r4"]["30x"]), int(r["r4"]["native"]),
+                     int(r["sharing"]["T"][0]), int(r["sharing"]["T"][1]),
+                     int(r["sharing"]["P"][0]), int(r["sharing"]["P"][1])])
+    return _tsv_bytes(EXTRAS_COLUMNS, rows)
+
+
+def read_n_only(path):
+    """E7: the columns sample, group, arm, cell and n of a tables file, and nothing else (no other column is parsed)."""
+    keep_cols = ("sample", "group", "arm", "cell", "n")
+    with open(path, newline="") as fh:
+        reader = csv.reader(fh, delimiter="\t")
+        header = next(reader)
+        missing = [c for c in keep_cols if c not in header]
+        if missing:
+            raise RunError(f"{path}: missing column(s) {missing}")
+        idx = [header.index(c) for c in keep_cols]
+        out = []
+        for row in reader:
+            s, g, a, c, n = (row[i] for i in idx)
+            out.append((s, g, a, c, int(n)))
+    return out
+
+
+def flips_from_tables(path):
+    """E7: flips(...) on the REF rows of arm 30x, from the n column alone (read_n_only)."""
+    by_cell = {c: {} for c in CELL_ORDER}
+    for s, g, a, c, n in read_n_only(path):
+        if g == "REF" and a == "30x":
+            if c not in by_cell or s in by_cell[c]:
+                raise RunError(f"{path}: unexpected or repeated REF row {s} {c}")
+            by_cell[c][s] = n
+    samples = sorted(by_cell[CELL_ORDER[0]])
+    if not samples or any(sorted(by_cell[c]) != samples for c in CELL_ORDER):
+        raise RunError(f"{path}: the REF 30x rows do not cover the same samples in every cell")
+    return flips({c: [by_cell[c][s] for s in samples] for c in CELL_ORDER})
+
+
+def read_tables(path):
+    """Full parse of a tables file: {"rows": {(sample, arm, cell): {count: int}}, "group": {sample: group}}."""
+    rows, group = {}, {}
+    with open(path, newline="") as fh:
+        reader = csv.reader(fh, delimiter="\t")
+        header = tuple(next(reader))
+        if header != TABLE_COLUMNS:
+            raise RunError(f"{path}: header {header}, expected {TABLE_COLUMNS}")
+        for line in reader:
+            s, g, a, c = line[:4]
+            key = (s, a, c)
+            if key in rows or a not in ARMS or c not in CELLS:
+                raise RunError(f"{path}: unexpected or repeated row {key}")
+            if group.setdefault(s, g) != g:
+                raise RunError(f"{path}: sample {s} in two groups")
+            rows[key] = {k: int(v) for k, v in zip(TABLE_COLUMNS[4:], line[4:])}
+    for s in group:
+        if any((s, a, c) not in rows for a in ARMS for c in CELL_ORDER):
+            raise RunError(f"{path}: sample {s} lacks an (arm, cell) row")
+    return {"rows": rows, "group": group}
+
+
+def read_extras(path):
+    out = {}
+    for r in _read_rows(path, EXTRAS_COLUMNS):
+        if r["sample"] in out:
+            raise RunError(f"{path}: sample {r['sample']} listed twice")
+        out[r["sample"]] = {k: (r[k] if k in ("sample", "group") else int(r[k])) for k in EXTRAS_COLUMNS}
+    return out
+
+
+def _col(rows, samples, arm, cell, key):
+    return np.array([rows[(s, arm, cell)][key] for s in samples], dtype=float)
+
+
+# ---------------------------------------------------------------- run_hashes.tsv
+
+def read_run_hashes(path):
+    """Rows [sample, group, file, sha256] of run_hashes.tsv (header checked)."""
+    with open(path, "rb") as fh:
+        text = fh.read().decode()
+    lines = text.splitlines()
+    if not lines or lines[0] != lock.RUN_HASHES_HEADER:
+        raise RunError(f"{path}: header is not {lock.RUN_HASHES_HEADER!r}")
+    return [ln.split("\t") for ln in lines[1:]]
+
+
+def verify_tables(out_dir, run_dir, files):
+    """[problems] for each run-dir file whose sha256 is not the one row (sample '-', file) of run_hashes.tsv."""
+    rows = read_run_hashes(os.path.join(out_dir, RUN_HASHES_TSV))
+    problems = []
+    for name in files:
+        want = [r[3] for r in rows if r[0] == "-" and r[2] == name]
+        p = os.path.join(run_dir, name)
+        if len(want) != 1:
+            problems.append(f"{name}: {len(want)} rows in {RUN_HASHES_TSV}, expected 1")
+        elif not os.path.isfile(p):
+            problems.append(f"{name}: missing in the run dir")
+        elif _sha256_file(p) != want[0]:
+            problems.append(f"{name}: sha256 differs from {RUN_HASHES_TSV}")
+    return problems
+
+
+# ---------------------------------------------------------------- per-half checks and the S3 k-steps (pure: tables in, dicts out)
+
+def r4_differing_pairs(extras, samples) -> int:
+    """R4 (A5): the number of differing (sample, cell) pairs between the two implementations over the samples, both arms
+    (the per-sample counts of count_differences, from the extras table)."""
+    return int(sum(extras[s]["r4_30x"] + extras[s]["r4_native"] for s in samples))
+
+
+def sign_gate(k_by_cell, n_by_cell) -> dict:
+    """R2 (A6): {cell: "-" | "0" | "+"}, the sign of the median z (N = 4) over the positives of A, B_T, C_T, D43.
+    Returns the four signs and nothing else."""
+    out = {}
+    for c in SIGN_CELLS:
+        med = float(np.median(z_score(k_by_cell[c], n_by_cell[c])))
+        if not np.isfinite(med):
+            raise ValueError(f"sign_gate: median z of {c} is not finite")
+        out[c] = "-" if med < 0 else ("+" if med > 0 else "0")
+    return out
+
+
+def r3_cells(rows, plain, positives, arm="30x"):
+    """R3 per cell on one half (plain samples) with the positives under the "not above 1.00" clause. Sample indices of
+    violations become IDs; the per-sample ratios are dropped (the positives' median ratio is kept)."""
+    ids = list(plain) + list(positives)
+    is_pos = [False] * len(plain) + [True] * len(positives)
+    out = {}
+    for c in CELL_ORDER:
+        res = r3_check(_col(rows, ids, arm, c, "n"), _col(rows, ids, arm, c, "n_gb"), is_pos)
+        ratios = np.asarray(res.pop("ratios"))
+        res["above_1"] = [ids[i] for i in res["above_1"]]
+        res["below_median"] = [ids[i] for i in res["below_median"]]
+        res["positives_median_ratio"] = float(np.median(ratios[len(plain):])) if positives else None
+        out[c] = res
+    return out
+
+
+def r5_cells(rows, samples, arm="30x"):
+    out = {}
+    for c in CELL_ORDER:
+        _, sd = r5_stat(*(_col(rows, samples, arm, c, k) for k in ("k_a", "n_a", "k_b", "n_b")))
+        out[c] = r5_verdict(sd, len(samples))
+    return out
+
+
+def z_cells(rows, samples, arm="30x"):
+    return {c: z_score(_col(rows, samples, arm, c, "k"), _col(rows, samples, arm, c, "n")) for c in CELL_ORDER}
+
+
+def tripwire_cells(z):
+    out = {}
+    for c in CELL_ORDER:
+        value, fires = lower_tripwire(z[c])
+        out[c] = {"value": float(value), "fires": bool(fires)}
+    return out
+
+
+def half_checks(rows, extras, plain, positives=()):
+    """R3, R4, R5 and the lower tripwire on one half (m = its plain samples in use); stop lines for R3 dead, R4 > 0,
+    R5 below lo and the tripwire. R4 counts the plain samples and the positives given."""
+    z = z_cells(rows, plain)
+    res = {
+        "R3": r3_cells(rows, plain, positives),
+        "R4": {"differing_pairs": r4_differing_pairs(extras, list(plain) + list(positives)),
+               "pairs_checked": (len(plain) + len(positives)) * len(CELL_ORDER) * len(ARMS)},
+        "R5": r5_cells(rows, plain),
+        "tripwire": tripwire_cells(z),
+    }
+    stops = []
+    for c in CELL_ORDER:
+        r = res["R3"][c]
+        if not r["alive"]:
+            stops.append(f"STOP: R3: cell {c}: median n_voters/n_gb {r['median']:.4f} (in [0.88, 1.00]: {r['median_in_range']}), "
+                         f"{len(r['above_1'])} sample(s) above 1.00, {len(r['below_median'])} plain sample(s) below the "
+                         "median clause (IDs in the results file)")
+    if res["R4"]["differing_pairs"] > 0:
+        stops.append(f"STOP: R4: {res['R4']['differing_pairs']} differing (sample, cell) pair(s) between the two "
+                     f"implementations (of {res['R4']['pairs_checked']} checked, both arms)")
+    for c in CELL_ORDER:
+        r = res["R5"][c]
+        if r["stop"]:
+            stops.append(f"STOP: R5: cell {c}: SD of z_w {r['sd']:.4f} below lo_m {r['lo']:.4f} (m = {r['m']}): the lower "
+                         "tripwire; a look for double counting")
+    for c in CELL_ORDER:
+        t = res["tripwire"][c]
+        if t["fires"]:
+            stops.append(f"STOP: lower tripwire: cell {c}: s*sqrt((m-1)/chi2_0.001) = {t['value']:.4f} below 1.0 "
+                         f"(m = {len(plain)}): no verdict until double counting is ruled out")
+    return res, stops, z
+
+
+def direction1_constants(z_ref, ref_ids, rows_kref, carriers):
+    """The direction-1 constants per K_ref row (fit set = the REF non-carriers of the row's cell): b_ref, s_ref*, s of
+    the fit set and its size; m_fit = the smallest fit set; cut c_k(m_fit, k). The shape of q5_cohort's result, so that
+    r7_cohort can use it. K_ref empty: "no row"."""
+    rows_kref = list(rows_kref)
+    if not rows_kref:
+        return {"status": "no row", "rows": []}
+    consts, sizes = {}, []
+    for c in rows_kref:
+        fit = [i for i, s in enumerate(ref_ids) if s not in carriers[c]]
+        if len(fit) < 2:
+            raise ValueError(f"direction 1, row {c}: {len(fit)} REF non-carrier(s), needs >= 2")
+        zf = np.asarray(z_ref[c])[fit]
+        b, s_star = fit_robust(zf)
+        consts[c] = {"b_ref": float(b), "s_star": float(s_star), "s_fit": float(spread(zf)), "fit_size": len(fit)}
+        sizes.append(len(fit))
+    m_fit = min(sizes)
+    return {"status": "run", "rows": rows_kref,
+            "directions": {"1": {"fit": "REF", "scored": "TEST", "m_fit": m_fit, "cut": c_k(m_fit, len(rows_kref)),
+                                 "constants": consts}}}
+
+
+def q3_block(z, layout, extras, samples):
+    """Q3 (report): the layout of the cascade, s of B_P and B_T, the median sharing per layout (names voting in both
+    cells, the smaller n, and their ratio; medians over the samples) and the residual correlations."""
+    share = {}
+    for lay in SHARING_PAIRS:
+        shared = np.array([extras[s][f"shared_{lay}"] for s in samples], dtype=float)
+        mn = np.array([extras[s][f"min_n_{lay}"] for s in samples], dtype=float)
+        share[lay] = {"median_shared": float(np.median(shared)), "median_min_n": float(np.median(mn)),
+                      "median_share": float(np.median(shared / mn))}
+    return {
+        "layout": {k: layout[k] for k in LAYOUT_KEYS}, "border": layout["border"],
+        "s_B_P": float(spread(z["B_P"])), "s_B_T": float(spread(z["B_T"])), "sharing": share,
+        "residual_correlation": {lay: float(residual_correlation(z[b], z[c])) for lay, (b, c) in SHARING_PAIRS.items()},
+    }
+
+
+def m5_rerun(rows, ref_ids, cohorts=M5_RERUN_COHORTS):
+    bands = m5_check({c: _col(rows, ref_ids, "30x", c, "n") for c in CELL_ORDER}, cohorts=cohorts)
+    return {"bands": bands, "n_bands": len(bands), "n_inside": sum(1 for b in bands if b["inside"]),
+            "all_inside": all(b["inside"] for b in bands), "m_ref": len(ref_ids)}
+
+
+def ref_steps(tables, extras, groups, flips_res, carriers, m5_cohorts=M5_RERUN_COHORTS):
+    """Steps 6-8 of S3 on parsed tables (pure). Returns (results, stop lines)."""
+    rows = tables["rows"]
+    ref, pos = list(groups["REF"]), list(groups["POS"])
+    half, stops, z = half_checks(rows, extras, ref, pos)
+    umax = {c: float(flips_res["cells"][c]["u_max"]) for c in CELL_ORDER}
+    q1 = {}
+    for c in CELL_ORDER:
+        keep_ = np.array([s not in carriers[c] for s in ref])
+        q1[c] = {"all": q1_describe(z[c]),
+                 "no_carriers": q1_describe(z[c][keep_]) if keep_.sum() >= 2 else None,
+                 "n_carriers": int((~keep_).sum())}
+    one_half = {c: one_half_verdict(z[c], umax[c]) for c in CELL_ORDER}
+    kref = k_ref_rows({c: z[c] for c in Q2_ROWS}, umax)
+    d1 = direction1_constants(z, ref, kref["rows"], carriers)
+    q3 = q3_block(z, kref["layout"], extras, ref)
+    q4 = q4_decision(z["E"], z["D43"], z["D29"], np.ones(len(ref), dtype=bool), flips_res["T4"], ref)
+    q4.update({"rho": flips_res["rho"], "T4": flips_res["T4"], "provisional": True, "scored": "REF alone"})
+    m5 = m5_rerun(rows, ref, m5_cohorts)
+    signs = sign_gate({c: _col(rows, pos, "30x", c, "k") for c in SIGN_CELLS},
+                      {c: _col(rows, pos, "30x", c, "n") for c in SIGN_CELLS})
+    if any(signs[c] != "-" for c in SIGN_CELLS):
+        stops.append("STOP: R2: sign gate: " + ", ".join(f"{c} {signs[c]}" for c in SIGN_CELLS)
+                     + ": a sign that is not negative (a D6/D7 swap or a wrong positive is not ruled out)")
+    if not m5["all_inside"]:
+        out = [f"{b['cell']} at s = {b['s']}" for b in m5["bands"] if not b["inside"]]
+        stops.append(f"STOP: M5: rerun with the S3 reference-half n table: {len(out)} of {m5['n_bands']} band(s) outside "
+                     f"({'; '.join(out)}); {U1_NOTE}")
+    res = dict(half)
+    res.update({
+        "Q1": q1, "one_half": one_half,
+        "K_ref": {"rows": kref["rows"], "no_row": kref["no_row"], "layout": kref["layout"]},
+        "direction_1": d1, "Q3_provisional": q3, "Q4_provisional": q4, "M5_rerun": m5,
+        "R2": {"signs": signs, "m_positives": len(pos)},
+    })
+    return res, stops
+
+
+# ---------------------------------------------------------------- command-line plumbing
+
+def _paths(args):
+    repo = os.path.realpath(args.repo)
+    if not os.path.isdir(repo):
+        raise RunError(f"--repo {args.repo} is not a directory")
+    p = {
+        "repo": repo,
+        "out_dir": os.path.realpath(args.out_dir) if args.out_dir else os.path.join(repo, OUT_DIR_REL),
+        "split": args.split or os.path.join(repo, lock.SPLIT),
+        "carriers": args.carriers or os.path.join(repo, lock.CARRIERS),
+        "site_file": args.site_file or os.path.join(repo, SITE_FILE_REL),
+    }
+    if not args.run_dir:
+        raise RunError("--run-dir is required")
+    run_dir = os.path.realpath(args.run_dir)
+    if os.path.commonpath([run_dir, repo]) == repo:
+        raise RunError(f"--run-dir {args.run_dir} lies inside the repository: large raw outputs go outside it "
+                       "(the seal needs a clean tree)")
+    p["run_dir"] = run_dir
+    return p
+
+
+def _need(args, *names):
+    missing = [f"--{n.replace('_', '-')}" for n in names if not getattr(args, n)]
+    if missing:
+        raise RunError(f"missing argument(s): {', '.join(missing)}")
+
+
+def noise_counts_binary(repo, override):
+    """The `noise_counts` binary: --noise-counts if given, else built with cargo in <repo>/cyrius-rs (writes only
+    under the git-ignored target/)."""
+    if override:
+        path = os.path.realpath(override)
+    else:
+        r = subprocess.run(["cargo", "build", "--release", "--example", "noise_counts"],
+                           cwd=os.path.join(repo, CRATE_REL), capture_output=True, text=True)
+        if r.returncode != 0:
+            raise RunError(f"cargo build failed ({r.returncode}): {_flat(r.stderr)[-500:]}")
+        path = os.path.join(repo, NOISE_COUNTS_REL)
+    if not (os.path.isfile(path) and os.access(path, os.X_OK)):
+        raise RunError(f"noise_counts binary {path} missing or not executable")
+    return path
+
+
+def _print(lines):
+    for ln in lines:
+        print(ln)
+    sys.stdout.flush()
+
+
+def _fmt_cells(d, fmt="{:.3f}"):
+    return ", ".join(f"{c} {fmt.format(d[c])}" for c in CELL_ORDER if c in d)
+
+
+def _half_lines(tag, half, m):
+    r3, r5, tw = half["R3"], half["R5"], half["tripwire"]
+    lo, hi = r5_band(m)
+    return [
+        f"{tag} R3: cells alive {sum(r3[c]['alive'] for c in CELL_ORDER)} of {len(CELL_ORDER)}; median n_voters/n_gb: "
+        + _fmt_cells({c: r3[c]["median"] for c in CELL_ORDER})
+        + f"; samples above 1.00 in {sum(1 for c in CELL_ORDER if r3[c]['above_1'])} cell(s)",
+        f"{tag} R4: differing (sample, cell) pairs: {half['R4']['differing_pairs']} (of {half['R4']['pairs_checked']} checked)",
+        f"{tag} R5: m = {m}, band [{lo:.3f}, {hi:.3f}]; alive {sum(r5[c]['verdict'] == 'alive' for c in CELL_ORDER)}, "
+        f"within-sample {sum(r5[c]['verdict'] == 'within-sample' for c in CELL_ORDER)}, "
+        f"lower tripwire {sum(r5[c]['verdict'] == 'lower tripwire' for c in CELL_ORDER)}; SD of z_w: "
+        + _fmt_cells({c: r5[c]["sd"] for c in CELL_ORDER}),
+        f"{tag} lower tripwire on s: fires in {sum(tw[c]['fires'] for c in CELL_ORDER)} of {len(CELL_ORDER)} cells",
+    ]
+
+
+# ---------------------------------------------------------------- S3: --arm ref
+
+def arm_ref(args, n_gb_fn=None):
+    """S3. Returns the exit status (0 done, 2 stop). n_gb_fn: the n_gb source (default gene_blind_n_gb)."""
+    _need(args, "cohort", "positives", "s2a_dir", "run_dir")
+    p = _paths(args)
+    out_dir, run_dir = p["out_dir"], p["run_dir"]
+    if os.path.lexists(os.path.join(out_dir, LOCK_NAME)):
+        raise RunError(f"{LOCK_NAME} exists in {out_dir}: the reference half is frozen and is never recomputed")
+    earlier = [f for f in (REF_RESULTS_JSON, FLIPS_JSON, RUN_HASHES_TSV) if os.path.lexists(os.path.join(out_dir, f))]
+    run_number = 1
+    if earlier and not args.restart:
+        raise RunError(f"{', '.join(earlier)} exist(s) in {out_dir}: S3 runs again only with --restart (one restart before the freeze)")
+    if args.restart:
+        if not earlier:
+            raise RunError("--restart given, but no earlier S3 output exists")
+        prev = 1
+        if os.path.isfile(os.path.join(out_dir, REF_RESULTS_JSON)):
+            with open(os.path.join(out_dir, REF_RESULTS_JSON)) as fh:
+                prev = int(json.load(fh).get("run_number", 1))
+        run_number = prev + 1
+        if run_number > 2:
+            raise RunError(f"S3 already ran {prev} times: the plan allows one restart; a second stop ends the run with no result")
+    split = read_split(p["split"])
+    positives = read_positives(args.positives)
+    in_use = read_in_use(os.path.join(args.s2a_dir, "in_use.tsv"))
+    groups, aside = sample_groups(split, positives, in_use)
+    if len(groups["POS"]) < POS_MIN:
+        _print([f"STOP: A1: {len(groups['POS'])} positives in use, fewer than {POS_MIN}: R2 cannot run; S3 stops "
+                "(back to the owner); nothing was opened"])
+        return STOP_STATUS
+    if not groups["REF"]:
+        raise RunError("no REF sample in use")
+    carriers = read_carriers(p["carriers"])
+    os.makedirs(out_dir, exist_ok=True)
+    thin_src = os.path.join(args.s2a_dir, THIN_JSON)
+    with open(thin_src, "rb") as fh:
+        thin_bytes = fh.read()
+    thin_dst = os.path.join(out_dir, THIN_JSON)
+    if os.path.lexists(thin_dst):
+        with open(thin_dst, "rb") as fh:
+            if fh.read() != thin_bytes:
+                raise RunError(f"{thin_dst} exists and differs from {thin_src}")
+    q = read_thin(thin_src, groups["REF"] + groups["POS"])
+    bams = read_cohort(args.cohort, groups["REF"] + groups["POS"])
+    missing = [s for s in sorted(bams) if not os.path.isfile(bams[s])]
+    if missing:
+        raise RunError(f"BAM missing for {len(missing)} sample(s): {', '.join(missing[:10])}")
+    binary = noise_counts_binary(p["repo"], args.noise_counts)
+    binary_sha = _sha256_file(binary)
+    _write_bytes(thin_dst, thin_bytes)
+    os.makedirs(run_dir, exist_ok=True)
+
+    tasks = _tasks("ref", (("REF", groups["REF"]), ("POS", groups["POS"])), bams, q, run_dir, binary,
+                   p["site_file"], n_gb_fn)
+    results = _map_samples(tasks, args.jobs)
+    tables_path = os.path.join(run_dir, TABLES["ref"])
+    extras_path = os.path.join(run_dir, EXTRAS["ref"])
+    _write_bytes(tables_path, table_bytes(results))
+    _write_bytes(extras_path, extras_bytes(results))
+    names_rows = sorted([r["sample"], r["group"], r["names_file"], r["sha256"]] for r in results)
+    hash_rows = names_rows + [["-", "REF", TABLES["ref"], _sha256_file(tables_path)],
+                              ["-", "REF", EXTRAS["ref"], _sha256_file(extras_path)]]
+    _write_bytes(os.path.join(out_dir, RUN_HASHES_TSV), _tsv_bytes(lock.RUN_HASHES_HEADER.split("\t"), hash_rows))
+    written = read_run_hashes(os.path.join(out_dir, RUN_HASHES_TSV))
+    n_names = sum(1 for r in written if r[0] != "-")
+    if not (n_names == len(groups["REF"]) + len(groups["POS"]) and len(written) == n_names + 2
+            and sorted(r[0] for r in written if r[0] != "-") == sorted(groups["REF"] + groups["POS"])):
+        raise RunError(f"{RUN_HASHES_TSV} does not hold exactly one names row per REF and POS sample plus the two table rows")
+    del results  # E7: nothing below uses the counts held in memory; k is parsed from the file after flips.json
+
+    flips_res = flips_from_tables(tables_path)
+    _write_bytes(os.path.join(out_dir, FLIPS_JSON), dump_json(flips_res))
+
+    tables = read_tables(tables_path)
+    extras = read_extras(extras_path)
+    if sorted(tables["group"]) != sorted(groups["REF"] + groups["POS"]):
+        raise RunError(f"{tables_path}: samples differ from the REF and POS samples in use")
+    res, stops = ref_steps(tables, extras, groups, flips_res, carriers)
+    ref_results = {
+        "stage": "S3", "run_number": run_number, "groups": groups, "set_aside": aside,
+        "counts": {g: len(v) for g, v in groups.items()},
+        "results": res, "stops": stops,
+        "sha256": {THIN_JSON: _sha256_file(thin_dst), FLIPS_JSON: _sha256_file(os.path.join(out_dir, FLIPS_JSON)),
+                   TABLES["ref"]: _sha256_file(tables_path), EXTRAS["ref"]: _sha256_file(extras_path),
+                   "noise_counts": binary_sha},
+    }
+    _write_bytes(os.path.join(out_dir, REF_RESULTS_JSON), dump_json(ref_results))
+
+    kr, d1, q4, m5 = res["K_ref"], res["direction_1"], res["Q4_provisional"], res["M5_rerun"]
+    lines = [
+        f"S3: samples in use REF {len(groups['REF'])}, POS {len(groups['POS'])} (TEST {len(groups['TEST'])} listed, never "
+        f"opened); set aside REF {aside['REF']}, TEST {aside['TEST']}, POS {aside['POS']}; run {run_number}",
+        f"S3: noise_counts sha256 {binary_sha[:16]}; {len(hash_rows) - 2} names files; {RUN_HASHES_TSV} {len(hash_rows)} rows",
+        f"S3 E7: {FLIPS_JSON} written from n only: rho {flips_res['rho']:.4f}, T4 {flips_res['T4']:.4f}; U_max: "
+        + _fmt_cells({c: flips_res["cells"][c]["u_max"] for c in CELL_ORDER}),
+    ] + _half_lines("S3", res, len(groups["REF"])) + [
+        "S3 one-half verdicts (REF): " + ", ".join(f"{c} {res['one_half'][c]['verdict']}" for c in CELL_ORDER),
+        f"S3 K_ref: {', '.join(kr['rows']) if kr['rows'] else 'no row'} (cascade step {kr['layout']['step']}, border "
+        f"{kr['layout']['border']})" + (f"; m_fit {d1['directions']['1']['m_fit']}, c_k {d1['directions']['1']['cut']:.4f}"
+                                        if d1["status"] == "run" else ""),
+        f"S3 Q4 provisional (REF alone): {q4['decision']}; rule (a) fires {q4['rule_a']['fires']} (c_E {q4['rule_a']['c_E']:.3f}); "
+        f"rule (b) lower bound {q4['rule_b']['lower']:.3f} against T4 {q4['T4']:.3f}",
+        f"S3 M5 rerun: {m5['n_inside']} of {m5['n_bands']} bands inside",
+        "S3 R2 sign gate: " + ", ".join(f"{c} {res['R2']['signs'][c]}" for c in SIGN_CELLS),
+    ]
+    _print(lines)
+    if stops:
+        _print(stops)
+        return STOP_STATUS
+    _print([f"S3 done. Next (owner): python3 {OUT_DIR_REL}/lock.py make --repo <repository root>; then commit "
+            f"{REF_RESULTS_JSON}, {FLIPS_JSON}, {THIN_JSON}, {RUN_HASHES_TSV}, {LOCK_NAME} and ledger.tsv in one commit "
+            "whose message starts `freeze:`"])
+    return 0
+
+
+# ---------------------------------------------------------------- S4: --arm test
+
+def arm_test(args, n_gb_fn=None):
+    """S4 (once). Returns the exit status. A crash after `started` leaves the ledger in state `started`."""
+    _need(args, "cohort", "run_dir")
+    p = _paths(args)
+    repo, out_dir, run_dir = p["repo"], p["out_dir"], p["run_dir"]
+    if out_dir != os.path.join(repo, OUT_DIR_REL):
+        raise RunError(f"--out-dir must be the sealed directory {OUT_DIR_REL} of the repository for the test arm")
+    res = lock.check(repo)
+    if not res.ok:
+        _print(res.lines())
+        return STOP_STATUS
+    binary = noise_counts_binary(repo, args.noise_counts)
+    binary_sha = _sha256_file(binary)
+    problems = verify_tables(out_dir, run_dir, [TABLES["ref"], EXTRAS["ref"]])
+    if problems:
+        _print([f"STOP: R9: the S3 tables do not match {RUN_HASHES_TSV}: {'; '.join(problems)} (before `started`; "
+                "nothing of the test half was opened)"])
+        return STOP_STATUS
+    with open(os.path.join(out_dir, REF_RESULTS_JSON)) as fh:
+        ref_results = json.load(fh)
+    groups = ref_results["groups"]
+    test_ids, pos_ids = list(groups["TEST"]), list(groups["POS"])
+    if not test_ids:
+        raise RunError("no TEST sample in use in ref_results.json")
+    q = read_thin(os.path.join(out_dir, THIN_JSON), test_ids)
+    bams = read_cohort(args.cohort, test_ids)
+    missing = [s for s in test_ids if not os.path.isfile(bams[s])]
+    if missing:
+        raise RunError(f"BAM missing for {len(missing)} TEST sample(s): {', '.join(missing[:10])} (refused before "
+                       "`started`; nothing of the test half was opened)")
+    present = [f for f in [TABLES["test"], EXTRAS["test"]] + [s + NAMES_SUFFIX for s in test_ids]
+               if os.path.lexists(os.path.join(run_dir, f))]
+    if present:
+        raise RunError(f"{len(present)} TEST output(s) already in the run dir before `started` (e.g. {present[0]})")
+    try:
+        lock.ledger_started(repo)
+    except lock.LockError as e:
+        _print([f"STOP: R9: {_flat(e)}"])
+        return STOP_STATUS
+
+    # ---- from here to ledger_finished: no commit, no change to a locked file; a crash leaves the ledger `started`
+    tasks = _tasks("test", (("TEST", test_ids),), bams, q, run_dir, binary, p["site_file"], n_gb_fn)
+    results = _map_samples(tasks, args.jobs)
+    tables_path = os.path.join(run_dir, TABLES["test"])
+    extras_path = os.path.join(run_dir, EXTRAS["test"])
+    _write_bytes(tables_path, table_bytes(results))
+    _write_bytes(extras_path, extras_bytes(results))
+    new_rows = sorted([r["sample"], "TEST", r["names_file"], r["sha256"]] for r in results)
+    new_rows += [["-", "TEST", TABLES["test"], _sha256_file(tables_path)],
+                 ["-", "TEST", EXTRAS["test"], _sha256_file(extras_path)]]
+    with open(os.path.join(out_dir, RUN_HASHES_TSV), "ab") as fh:
+        fh.write(b"".join(("\t".join(r) + "\n").encode() for r in new_rows))
+    del results
+
+    tables = read_tables(tables_path)
+    extras = read_extras(extras_path)
+    if sorted(tables["group"]) != sorted(test_ids):
+        raise RunError(f"{tables_path}: samples differ from the TEST samples in use")
+    half, stops, _ = half_checks(tables["rows"], extras, test_ids)
+    ref_tables = read_tables(os.path.join(run_dir, TABLES["ref"]))
+    d1 = ref_results["results"]["direction_1"]
+    if d1["status"] == "run":
+        r7 = r7_cohort(d1, {c: {"k": _col(ref_tables["rows"], pos_ids, "30x", c, "k"),
+                                "n": _col(ref_tables["rows"], pos_ids, "30x", c, "n")} for c in d1["rows"]}, pos_ids)
+    else:
+        r7 = {"status": "no row"}
+    lock.ledger_finished(repo)
+    s4 = {
+        "stage": "S4", "m_test": len(test_ids), "results": half, "R7": r7, "stops": stops, "ledger": "finished",
+        "sha256": {TABLES["test"]: _sha256_file(tables_path), EXTRAS["test"]: _sha256_file(extras_path),
+                   "noise_counts": binary_sha},
+        "noise_counts_same_as_s3": binary_sha == ref_results["sha256"]["noise_counts"],
+    }
+    _write_bytes(os.path.join(out_dir, S4_RESULTS_JSON), dump_json(s4))
+    lines = [f"S4: TEST samples counted {len(test_ids)}; {len(new_rows)} TEST rows appended to {RUN_HASHES_TSV}; "
+             f"noise_counts same as S3: {s4['noise_counts_same_as_s3']}; ledger: started, finished"]
+    lines += _half_lines("S4", half, len(test_ids))
+    if r7["status"] == "run":
+        lines.append(f"S4 R7 (positives, locked constants): rows {', '.join(r7['rows'])}; flagged by at least one row "
+                     f"{r7['n_flagged_any_row']} of {r7['n_positives']}; right claim fires {r7['right_claim']['n_fire']} "
+                     f"(alive {r7['right_claim']['alive']}); "
+                     + ", ".join(f"{c} flags {r7['rows'][c]['flags']} band [{r7['rows'][c]['lo']}, {r7['rows'][c]['hi']}]"
+                                 f" {'alive' if r7['rows'][c]['alive'] else 'DEAD'}" for c in r7["rows"]))
+    else:
+        lines.append("S4 R7: no row (K_ref empty)")
+    _print(lines)
+    if stops:
+        _print([ln + " (S4: reported, not repaired)" for ln in stops])
+        return STOP_STATUS
+    return 0
+
+
+# ---------------------------------------------------------------- S5: --s5 (arithmetic only)
+
+VERDICT_KEYS = frozenset(("verdict", "decision", "alive", "hard", "fires", "may_touch_pass", "stop", "refuted"))
+
+
+def tag_exploratory(x):
+    """Every dict that carries a verdict field gets "exploratory": true (recursively)."""
+    if isinstance(x, dict):
+        out = {k: tag_exploratory(v) for k, v in x.items()}
+        if VERDICT_KEYS & set(out):
+            out["exploratory"] = True
+        return out
+    if isinstance(x, list):
+        return [tag_exploratory(v) for v in x]
+    return x
+
+
+def _strip_r6(r6):
+    """R6 without the per-sample powers (pi lists)."""
+    if r6.get("status") != "run":
+        return r6
+    out = json.loads(json.dumps(_jsonable(r6)))
+    for row in out["rows"].values():
+        for d in row["directions"].values():
+            d.pop("pi", None)
+    return out
+
+
+def s5_compute(t_ref, t_test, e_ref, e_test, ref_results, flips_res, s4, carriers):
+    """S5 arithmetic on parsed inputs (pure). Returns (result blocks, stop lines, ends)."""
+    groups = ref_results["groups"]
+    ref_ids, test_ids = list(groups["REF"]), list(groups["TEST"])
+    ids = ref_ids + test_ids
+    rows = dict(t_ref["rows"])
+    rows.update(t_test["rows"])
+    extras = dict(e_ref)
+    extras.update(e_test)
+    ref_mask = np.array([i < len(ref_ids) for i in range(len(ids))])
+    z = z_cells(rows, ids)
+    z_nat = z_cells(rows, ids, "native")
+    umax = {c: float(flips_res["cells"][c]["u_max"]) for c in CELL_ORDER}
+    cells, stops = {}, []
+    for c in CELL_ORDER:
+        cc = cell_cohort(z[c], ids, ref_mask, umax[c], carriers[c])
+        _, sd = r5_stat(*(_col(rows, ids, "30x", c, k) for k in ("k_a", "n_a", "k_b", "n_b")))
+        r5 = r5_verdict(sd, len(ids))
+        cells[c] = {"pooled": cc, "ref_only": one_half_verdict(z[c][ref_mask], umax[c]),
+                    "test_only": one_half_verdict(z[c][~ref_mask], umax[c]), "R5": r5,
+                    "tripwire": {"value": cc["all"]["tripwire"], "fires": cc["all"]["tripwire_fires"]}}
+        if r5["stop"]:
+            stops.append(f"STOP: R5: pooled, cell {c}: SD of z_w {r5['sd']:.4f} below lo_m {r5['lo']:.4f} (m = {len(ids)}): "
+                         "no verdict until double counting is ruled out")
+        if cc["all"]["tripwire_fires"]:
+            stops.append(f"STOP: lower tripwire: pooled, cell {c}: {cc['all']['tripwire']:.4f} below 1.0: no verdict "
+                         "until double counting is ruled out")
+    q2 = q2_cascade({c: cells[c]["pooled"]["hard"] for c in Q2_ROWS})
+    q3 = q3_block(z, q2, extras, ids)
+    q4 = q4_decision(z["E"], z["D43"], z["D29"], ref_mask, flips_res["T4"], ids)
+    k_ref = list(ref_results["results"]["K_ref"]["rows"])
+    q5 = q5_cohort(k_ref, {c: z[c] for c in k_ref}, ids, ref_mask, {c: sorted(carriers[c]) for c in k_ref})
+    if q5.get("status") == "run":
+        q5["B0_minus_A"] = int(q5["B0"]["count"]) - int(q5["A"])
+    r6 = r6_cohort(q5, {c: {key: _col(rows, ids, "30x", c, key) for key in ("k", "n", "k_plant", "n_plant")}
+                        for c in k_ref}, ids, ref_mask)
+    r7 = s4["R7"]
+    r8, r10 = {}, {}
+    for c in q2["hard_rows"]:
+        r8[c] = r8_check(z[c], _col(rows, ids, "30x", c, "n"), z_nat[c], _col(rows, ids, "native", c, "n"))
+        car = np.array([s in carriers[c] for s in ids])
+        lo = r10_leave_out(z[c], car, ids)
+        lo["top10"] = [{"id": t["id"], "carrier": t["carrier"]} for t in lo["top10"]]
+        r10[c] = lo
+    gate = pass_gate(k_ref, {c: cells[c]["pooled"]["hard"] for c in k_ref}, q5, r6, r7, q4,
+                     ref_results["results"]["K_ref"]["layout"], q2)
+    ends = []
+    if q2["idea_ends"]:
+        ends.append("Q2: no row hard: zone rows cannot remove PASS at about 30x; the H6 idea of a zone profile as PASS "
+                    "evidence is dead at this depth")
+    if q5.get("status") == "run":
+        if q5["A"] >= Q5_ENDS_MIN:
+            ends.append(f"Q5: A = {q5['A']} >= 8: constants do not carry from person to person; zone rows stay display-only")
+        if q5["A"] >= Q5_REFUTED_MIN:
+            ends.append(f"Q5: A = {q5['A']} >= 5: the 1 % budget is refuted, rows stay display-only, the cut goes to K-follow-up")
+    if r6.get("status") == "run":
+        for c in k_ref:
+            dead = [name for name, alive in (("R6", r6["rows"][c]["alive"]),
+                                             ("R7 (i)", r7.get("rows", {}).get(c, {}).get("alive", True))) if not alive]
+            if dead:
+                ends.append(f"row {c}: {' and '.join(dead)} dead: the row never touches PASS and is not rescued with "
+                            "another cell or layout")
+    if stops:
+        ends.append("lower tripwire or the lower edge of R5: no verdict until double counting is ruled out")
+    out = {
+        "cells": cells, "Q2": q2, "Q3": q3, "Q4": q4, "Q5": q5, "R6": _strip_r6(r6), "R7": r7, "R8": r8, "R10": r10,
+        "pass_gate": gate, "ends": ends, "m": {"REF": len(ref_ids), "TEST": len(test_ids), "pooled": len(ids)},
+    }
+    return out, stops
+
+
+def _s5_lines(res, exploratory):
+    tag = "S5 (EXPLORATORY)" if exploratory else "S5"
+    cells, q2, q4, q5 = res["cells"], res["Q2"], res["Q4"], res["Q5"]
+    lines = [f"{tag}: pooled REF {res['m']['REF']} + TEST {res['m']['TEST']} = {res['m']['pooled']} samples; no BAM opened"]
+    lines.append(f"{tag} pooled verdicts: " + ", ".join(
+        f"{c} {cells[c]['pooled']['all']['verdict']}{' (variant-driven)' if cells[c]['pooled']['variant_driven'] else ''}"
+        for c in CELL_ORDER))
+    lines.append(f"{tag} REF-only / TEST-only: " + ", ".join(
+        f"{c} {cells[c]['ref_only']['verdict']}/{cells[c]['test_only']['verdict']}" for c in CELL_ORDER))
+    lines.append(f"{tag} Q2: step {q2['step']}, zones {q2['zones']}, hard rows {', '.join(q2['hard_rows']) or 'none'}")
+    lines.append(f"{tag} Q4: {q4['decision']}")
+    if q5.get("status") == "run":
+        lines.append(f"{tag} Q5: K_ref {', '.join(q5['rows'])}; A = {q5['A']} ({q5['decision']['decision']}); carrier alarms "
+                     f"{q5['carrier_alarm_count']}; B0 {q5['B0']['count']} (B0 - A = {q5['B0_minus_A']}); calibration earns "
+                     f"its place: {q5['calibration_earns_place']}")
+    else:
+        lines.append(f"{tag} Q5: no row (K_ref empty)")
+    r6 = res["R6"]
+    if r6.get("status") == "run":
+        for c, row in r6["rows"].items():
+            lab = row["label"]
+            lines.append(f"{tag} R6 {c}: band {'alive' if row['alive'] else 'DEAD'}; label 'cannot see a deletion' (report only, "
+                         f"three readings): direction 1 {lab['direction_1']['below_0_9']}, direction 2 "
+                         f"{lab['direction_2']['below_0_9']}, one mean {lab['pooled']['below_0_9']}")
+    for row in res["pass_gate"]["rows"]:
+        lines.append(f"{tag} PASS gate {row['cell']}: may_touch_pass {row['may_touch_pass']} ({row['reason']})")
+    lines.append(f"{tag} {PASS_SENTENCE}")
+    for e in res["ends"]:
+        lines.append(f"{tag} end: {e}")
+    return lines
+
+
+def run_s5(args):
+    """S5: arithmetic only; opens no BAM, runs neither noise_counts nor gene_blind. Returns the exit status."""
+    _need(args, "run_dir")
+    p = _paths(args)
+    repo, out_dir, run_dir = p["repo"], p["out_dir"], p["run_dir"]
+    state = lock.ledger_state(repo)
+    exploratory = state != "finished"
+    reason = (f"the ledger is in state {state!r}, not 'finished': the test half is spent; this result is exploratory "
+              "and moves no verdict") if exploratory else None
+    needed = [os.path.join(run_dir, f) for f in (TABLES["ref"], TABLES["test"], EXTRAS["ref"], EXTRAS["test"])]
+    needed += [os.path.join(out_dir, f) for f in (REF_RESULTS_JSON, FLIPS_JSON, S4_RESULTS_JSON, RUN_HASHES_TSV)]
+    missing = [os.path.basename(f) for f in needed if not os.path.isfile(f)]
+    if missing:
+        if not exploratory:
+            raise RunError(f"S5 input(s) missing: {', '.join(missing)}")
+        result = {"stage": "S5", "exploratory": True, "exploratory_reason": reason, "ledger_state": state,
+                  "computed": False, "missing_inputs": missing,
+                  "summary": "no verdict moves: the test half is spent and the inputs of S5 are incomplete"}
+        _write_bytes(os.path.join(out_dir, RESULT_JSON), dump_json(result))
+        _print([f"S5 (EXPLORATORY): not computed; missing input(s): {', '.join(missing)}",
+                f"STOP: R9: {reason}"])
+        return STOP_STATUS
+    problems = verify_tables(out_dir, run_dir, [TABLES["ref"], EXTRAS["ref"], TABLES["test"], EXTRAS["test"]])
+    if problems:
+        _print([f"STOP: R9: S5 inputs do not match {RUN_HASHES_TSV}: {'; '.join(problems)}"])
+        return STOP_STATUS
+    with open(os.path.join(out_dir, REF_RESULTS_JSON)) as fh:
+        ref_results = json.load(fh)
+    with open(os.path.join(out_dir, FLIPS_JSON)) as fh:
+        flips_res = json.load(fh)
+    with open(os.path.join(out_dir, S4_RESULTS_JSON)) as fh:
+        s4 = json.load(fh)
+    split = read_split(p["split"])
+    groups = ref_results["groups"]
+    wrong = [s for h in ("REF", "TEST") for s in groups[h] if split.get(s) != h]
+    if wrong:
+        raise RunError(f"{len(wrong)} sample(s) of ref_results.json are not in that half of the split")
+    carriers = read_carriers(p["carriers"])
+    t_ref, t_test = read_tables(needed[0]), read_tables(needed[1])
+    if sorted(t_test["group"]) != sorted(groups["TEST"]) or not set(groups["REF"]) <= set(t_ref["group"]):
+        raise RunError("the tables do not hold the samples in use of ref_results.json")
+    res, stops = s5_compute(t_ref, t_test, read_extras(needed[2]), read_extras(needed[3]), ref_results, flips_res, s4,
+                            carriers)
+    s4_stops = list(s4.get("stops", []))
+    if s4_stops:
+        res["ends"].append(f"S4 stop(s) reported, not repaired ({len(s4_stops)}): no result is reported for a dead R3 or R4")
+    result = {"stage": "S5", "exploratory": exploratory, "exploratory_reason": reason, "ledger_state": state,
+              "computed": True, "stops": stops, "s4_stops": s4_stops,
+              "summary": ("no verdict moves: " + reason) if exploratory else PASS_SENTENCE,
+              "sha256": {f: _sha256_file(os.path.join(run_dir, f)) for f in
+                         (TABLES["ref"], TABLES["test"], EXTRAS["ref"], EXTRAS["test"])}}
+    result.update(res)
+    if exploratory:
+        result = tag_exploratory(result)
+    _write_bytes(os.path.join(out_dir, RESULT_JSON), dump_json(result))
+    lines = _s5_lines(res, exploratory)
+    if exploratory:
+        lines.append(f"STOP: R9: {reason}")
+    lines += stops
+    lines += [ln + " (reported at S4)" for ln in s4_stops]
+    _print(lines)
+    return STOP_STATUS if (exploratory or stops or s4_stops) else 0
+
+
+# ---------------------------------------------------------------- main
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message):  # a usage error is an "other error": status 1 (2 is kept for stops)
+        self.print_usage(sys.stderr)
+        sys.stderr.write(f"ERROR: {message}\n")
+        sys.exit(1)
+
+
+def main(argv=None):
+    ap = _Parser(description="zone-noise run steps: --arm ref (S3), --arm test (S4), --s5 (S5)")
+    mode = ap.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--arm", choices=("ref", "test"))
+    mode.add_argument("--s5", action="store_true")
+    ap.add_argument("--repo", required=True)
+    ap.add_argument("--cohort")
+    ap.add_argument("--positives")
+    ap.add_argument("--run-dir")
+    ap.add_argument("--jobs", type=int, default=8)
+    ap.add_argument("--split")
+    ap.add_argument("--carriers")
+    ap.add_argument("--site-file")
+    ap.add_argument("--out-dir")
+    ap.add_argument("--noise-counts")
+    ap.add_argument("--s2a-dir")
+    ap.add_argument("--restart", action="store_true")
+    args = ap.parse_args(argv)
+    try:
+        if args.s5:
+            return run_s5(args)
+        return arm_ref(args) if args.arm == "ref" else arm_test(args)
+    except Exception as e:  # noqa: BLE001 - every error that is not a stop exits 1
+        sys.stderr.write(f"ERROR: {type(e).__name__}: {_flat(e)}\n")
+        return 1
+
+
+if __name__ == "__main__":
+    import analysis as _self  # run through the importable module so that worker processes pickle analysis.count_sample
+    sys.exit(_self.main())

@@ -65,6 +65,11 @@ class LockError(Exception):
     """A refusal of make / amend / the ledger, or a failed piece of the seal (the message says why)."""
 
 
+def _one_line(text):
+    """The non-empty lines of `text`, stripped and joined by " | " (a STOP reason is one line)."""
+    return " | ".join(part.strip() for part in str(text).splitlines() if part.strip())
+
+
 @dataclasses.dataclass
 class CheckResult:
     ok: bool
@@ -92,7 +97,7 @@ def _git(repo, *args, ok_codes=(0,)):
            "-c", "log.showSignature=false", "-c", "color.ui=false", *args]
     r = subprocess.run(cmd, capture_output=True, env=_git_env())
     if r.returncode not in ok_codes:
-        raise LockError(f"git {' '.join(args)} failed ({r.returncode}): {r.stderr.decode(errors='replace').strip()}")
+        raise LockError(f"git {' '.join(args)} failed ({r.returncode}): {_one_line(r.stderr.decode(errors='replace'))}")
     return r.returncode, r.stdout
 
 
@@ -133,8 +138,9 @@ def _write_new(path, data):
 
 # ---------------------------------------------------------------- run_hashes.tsv
 
-def locked_rows(repo):
-    """The REF and POS rows of run_hashes.tsv: {"groups", "n_rows", "sha256"} (rows sorted by sample, then file)."""
+def run_hash_rows(repo):
+    """Every row of run_hashes.tsv as [sample, group, file, sha256], validated (header, LF, four non-empty fields, a
+    known group, a sha256, no (sample, file) twice)."""
     p = Path(repo) / RUN_HASHES
     if not p.is_file():
         raise LockError(f"{RUN_HASHES} missing")
@@ -156,8 +162,13 @@ def locked_rows(repo):
         if (f[0], f[2]) in seen:
             raise LockError(f"{RUN_HASHES} line {i}: sample {f[0]!r} file {f[2]!r} appears twice")
         seen.add((f[0], f[2]))
-        if f[1] in LOCKED_GROUPS:
-            rows.append(f)
+        rows.append(f)
+    return rows
+
+
+def locked_rows(repo):
+    """The REF and POS rows of run_hashes.tsv: {"groups", "n_rows", "sha256"} (rows sorted by sample, then file)."""
+    rows = [f for f in run_hash_rows(repo) if f[1] in LOCKED_GROUPS]
     rows.sort(key=lambda f: (f[0], f[2]))
     blob = "".join("\t".join(f) + "\n" for f in rows).encode()
     return {"groups": list(LOCKED_GROUPS), "n_rows": len(rows), "sha256": _sha256_bytes(blob)}
@@ -213,7 +224,11 @@ def _append_ledger(repo, event):
 
 
 def ledger_started(repo):
-    """Append `started <HEAD> <sha256 of lock.json>`. Call BEFORE any TEST BAM is opened. Refused unless fresh."""
+    """Append `started <HEAD> <sha256 of lock.json>`. Call BEFORE any TEST BAM is opened. Runs the seal `check` itself
+    and is refused unless it holds (which includes a fresh ledger)."""
+    res = check(repo)
+    if not res.ok:
+        raise LockError(f"ledger_started: the seal does not hold ({res.lines()[-1]})")
     state = ledger_state(repo)
     if state != "fresh":
         raise LockError(f"ledger_started: {LEDGER} does not hold only its header (state {state})")
@@ -353,7 +368,12 @@ def _step1(repo):
     if not adds:
         raise LockError(f"no commit added {LOCK_JSON} (on any branch)")
     if len(adds) > 1:
-        raise LockError(f"{len(adds)} commits added {LOCK_JSON} ({', '.join(a[:12] for a in adds)}); the freeze is not unique")
+        parts = []
+        for a in adds:
+            _, refs = _git(repo, "for-each-ref", "--contains", a, "--format=%(refname)")
+            names = sorted(refs.decode().split()) or ["no ref"]
+            parts.append(f"{a[:12]} (in {', '.join(names)})")
+        raise LockError(f"{len(adds)} commits added {LOCK_JSON}: {'; '.join(parts)}; the freeze is not unique")
     f = adds[-1]
     _, msg = _git(repo, "log", "-1", "--format=%B", f)
     if not msg.decode().startswith("freeze:"):
@@ -400,6 +420,10 @@ def _step2(repo, f):
     if rows["n_rows"] != want["n_rows"] or rows["sha256"] != want["sha256"]:
         raise LockError(f"{RUN_HASHES}: the REF/POS rows (count {rows['n_rows']}, sha256 {rows['sha256']}) differ from "
                         f"the locked rows (count {want['n_rows']}, sha256 {want['sha256']})")
+    n_test = sum(1 for f in run_hash_rows(repo) if f[1] == "TEST")
+    if n_test and ledger_state(repo) == "fresh":
+        raise LockError(f"{RUN_HASHES} holds {n_test} TEST row(s) while the ledger is fresh: test BAMs were counted "
+                        "before `started`")
     code, out = _git(repo, "diff", "--exit-code", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only",
                      f, "HEAD", "--", *SEALED_PATHS, ok_codes=(0, 1))
     if code != 0 or out.strip():
@@ -423,7 +447,8 @@ def _step4(repo):
 
 
 def check(repo):
-    """The seal R9, steps 1-4 in order, stopping at the first failure. Changes nothing."""
+    """The seal R9, steps 1-4 in order, stopping at the first failure. Changes nothing. Any exception fails its step
+    with a one-line reason (an unexpected one is named by its type)."""
     passed = []
     f = None
     steps = (lambda: _step1(repo), lambda: _step2(repo, f), lambda: _step3(repo), lambda: _step4(repo))
@@ -431,7 +456,9 @@ def check(repo):
         try:
             out = step()
         except LockError as e:
-            return CheckResult(ok=False, step=n, reason=str(e), passed=passed)
+            return CheckResult(ok=False, step=n, reason=_one_line(e), passed=passed)
+        except Exception as e:  # noqa: BLE001 - a failed seal must be a STOP line, never a traceback
+            return CheckResult(ok=False, step=n, reason=_one_line(f"unexpected {type(e).__name__}: {e}"), passed=passed)
         if n == 1:
             f = out
         passed.append(n)
