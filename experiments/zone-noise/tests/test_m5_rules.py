@@ -72,6 +72,7 @@ def test_m5_mutant_rules_land_outside():
     out = analysis.m5_check(base, cohorts=2000, seed=5201, rule=never_hard)
     outside = sorted(band_name(r) for r in out if not r["inside"])
     print(f"M5 mutant never-hard: {len(outside)} of {len(out)} bands outside: {outside}")
+    assert len(out) == 11
     assert outside == sorted(band_name(r) for r in out if r["kind"] in (">=", "in"))
     assert len(outside) == 6
 

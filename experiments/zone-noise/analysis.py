@@ -234,10 +234,22 @@ Q1_OFFSET = 0.43     # Q1: "offset" needs |b| >= 0.43
 
 
 def z_score(k, n):
-    """z = (2k - n)/sqrt(n) (N = 4, D6 fraction 0.5)."""
+    """z = (2k - n)/sqrt(n) (N = 4, D6 fraction 0.5). Raises ValueError if any n <= 0 (a cell with no voters is broken
+    counting, not a z)."""
     k = np.asarray(k, dtype=float)
     n = np.asarray(n, dtype=float)
+    if not np.all(n > 0):
+        raise ValueError(f"z_score: {int(np.sum(~(n > 0)))} value(s) with n <= 0 (or NaN): a cell without voters "
+                         "is a sign of broken counting and has no z")
     return (2.0 * k - n) / np.sqrt(n)
+
+
+def _require_finite(where, **arrays):
+    """Scalar entry points of the real analysis: a NaN or inf z must stop, never pass a rule (or the tripwire) silently."""
+    for name, a in arrays.items():
+        bad = int(np.sum(~np.isfinite(np.asarray(a, dtype=float))))
+        if bad:
+            raise ValueError(f"{where}: {name} is not finite in {bad} value(s) (broken counting upstream?)")
 
 
 def spread(z):
@@ -254,10 +266,18 @@ def _ln_sd_leave_one_out(z):
     """l_i = ln of the SD (ddof 1) of the samples without i, for every i (same shape as z)."""
     z = np.asarray(z, dtype=float)
     m = z.shape[-1]
+    if m < 3:
+        raise ValueError(f"jackknife of ln s needs m >= 3 samples (got m = {m}): the delete-one SD has m - 2 degrees of freedom")
     d = z - z.mean(axis=-1, keepdims=True)
     ss = (d * d).sum(axis=-1, keepdims=True)
     # sum of squares about the leave-one-out mean: ss - d_i^2 * m/(m-1); the SD has m-2 degrees of freedom
     var = (ss - d * d * m / (m - 1)) / (m - 2)
+    zs = np.sort(z, axis=-1)
+    # exact test: some delete-one sample is constant iff all values but the smallest or all but the largest are equal
+    flat = (zs[..., 1] == zs[..., -1]) | (zs[..., 0] == zs[..., -2])
+    if np.any(flat) or not np.all(var > 0):
+        raise ValueError("jackknife of ln s: zero variance once a sample is left out (all z equal, or all but one): "
+                         "ln s is not defined")
     return 0.5 * np.log(var)
 
 
@@ -281,16 +301,18 @@ def upper_bound(z):
     """U = max(s*sqrt((m-1)/chi2_(0.025,m-1)), exp(ln s + 1.96*SE_jk))."""
     z = np.asarray(z, dtype=float)
     m = z.shape[-1]
+    se = jackknife_se_ln_s(z)      # first: it refuses m < 3 and zero variance
     s = spread(z)
-    return np.maximum(s * _chi2_factor(m, 0.025), np.exp(np.log(s) + Z_JK * jackknife_se_ln_s(z)))
+    return np.maximum(s * _chi2_factor(m, 0.025), np.exp(np.log(s) + Z_JK * se))
 
 
 def lower_bound(z):
     """L = min(s*sqrt((m-1)/chi2_(0.975,m-1)), exp(ln s - 1.96*SE_jk))."""
     z = np.asarray(z, dtype=float)
     m = z.shape[-1]
+    se = jackknife_se_ln_s(z)      # first: it refuses m < 3 and zero variance
     s = spread(z)
-    return np.minimum(s * _chi2_factor(m, 0.975), np.exp(np.log(s) - Z_JK * jackknife_se_ln_s(z)))
+    return np.minimum(s * _chi2_factor(m, 0.975), np.exp(np.log(s) - Z_JK * se))
 
 
 def u_max(n_ref):
@@ -355,6 +377,7 @@ def refuted_mask(z, umax):
 def lower_tripwire(z):
     """(value, fires): value = s*sqrt((m-1)/chi2_(0.001,m-1)) (chi-square form only), fires iff value < 1.0."""
     z = np.asarray(z, dtype=float)
+    _require_finite("lower_tripwire", z=z)
     value = spread(z) * _chi2_factor(z.shape[-1], 0.001)
     return value, value < 1.0
 
@@ -369,6 +392,7 @@ def pooled_verdict(z, ref_mask, umax):
     ref = np.asarray(ref_mask, dtype=bool)
     if z.ndim != 1 or ref.shape != z.shape:
         raise ValueError("pooled_verdict takes one cell's z (1-D) and a REF mask of the same length")
+    _require_finite("pooled_verdict", z=z)
     trip, trip_fires = lower_tripwire(z)
     out = {
         "m": int(z.size), "m_ref": int(ref.sum()), "m_test": int((~ref).sum()),
@@ -386,6 +410,7 @@ def one_half_verdict(z, umax):
     z = np.asarray(z, dtype=float)
     if z.ndim != 1:
         raise ValueError("one_half_verdict takes one cell's z (1-D)")
+    _require_finite("one_half_verdict", z=z)
     out = {"m": int(z.size), "s": float(spread(z)), "U": float(upper_bound(z)), "L": float(lower_bound(z)),
            "u_max": float(umax)}
     out["verdict"] = _word(bool(hard_mask_one_half(z, umax)), bool(refuted_mask(z, umax)))
@@ -401,6 +426,7 @@ def q1_describe(z):
     z = np.asarray(z, dtype=float)
     if z.ndim != 1:
         raise ValueError("q1_describe takes one cell's z (1-D)")
+    _require_finite("q1_describe", z=z)
     m = z.size
     s, b = float(spread(z)), float(offset(z))
     half_width = float(_st.t.ppf(0.975, m - 1)) * s / np.sqrt(m)
@@ -466,7 +492,9 @@ def cell_cohort(z, ids, ref_mask, umax, carriers):
     carriers of this cell (IDs not in use are ignored). Returns the pooled verdict with its numbers ("all"), the same
     without the carriers ("no_carriers"), "variant_driven" (not hard with all samples, hard once the carriers are
     removed), "hard" (the verdict with all samples: a variant-driven cell stays not hard), the top-3 share with the
-    three sample IDs and their carrier status, and Q1 with all samples and without carriers."""
+    three sample IDs and their carrier status, and Q1 with all samples and without carriers. If removing the carriers
+    leaves REF or TEST with fewer than 2 samples, the verdict without carriers is not computable: "no_carriers" is None,
+    "no_carriers_reason" says why (else None), and the cell is not variant-driven."""
     z = np.asarray(z, dtype=float)
     ref = np.asarray(ref_mask, dtype=bool)
     ids = list(ids)
@@ -474,25 +502,35 @@ def cell_cohort(z, ids, ref_mask, umax, carriers):
         raise ValueError("cell_cohort: z, ids and ref_mask must have one value per sample")
     if len(set(ids)) != len(ids):
         raise ValueError("cell_cohort: a sample ID is listed more than once")
+    _require_finite("cell_cohort", z=z)
     carriers = set(carriers)
     is_carrier = np.array([i in carriers for i in ids], dtype=bool)
     keep_ = ~is_carrier
     all_ = pooled_verdict(z, ref, umax)
-    no_car = pooled_verdict(z[keep_], ref[keep_], umax)
+    left = {"REF": int((keep_ & ref).sum()), "TEST": int((keep_ & ~ref).sum())}
+    small = [f"{h} {c}" for h, c in left.items() if c < 2]
+    if small:
+        no_car = None
+        no_car_reason = (f"not computable: without the carriers fewer than 2 samples are left in {', '.join(small)} "
+                         "(the SD of a half needs 2)")
+    else:
+        no_car = pooled_verdict(z[keep_], ref[keep_], umax)
+        no_car_reason = None
     share, idx = top3_share(z)
     return {
         "all": all_,
         "no_carriers": no_car,
+        "no_carriers_reason": no_car_reason,
         "n_carriers": int(is_carrier.sum()),
         "hard": all_["verdict"] == "hard",
-        "variant_driven": all_["verdict"] != "hard" and no_car["verdict"] == "hard",
+        "variant_driven": all_["verdict"] != "hard" and no_car is not None and no_car["verdict"] == "hard",
         "top3": {
             "share": float(share),
             "flag": bool(share > TOP3_FLAG),
             "samples": [{"id": ids[i], "carrier": bool(is_carrier[i])} for i in idx.tolist()],
         },
         "q1_all": q1_describe(z),
-        "q1_no_carriers": q1_describe(z[keep_]),
+        "q1_no_carriers": q1_describe(z[keep_]) if keep_.sum() >= 2 else None,
     }
 
 
@@ -526,8 +564,8 @@ def q4_rule_b(z_D43, z_D29, T4):
     z29 = np.asarray(z_D29, dtype=float)
     if z43.shape != z29.shape:
         raise ValueError("q4_rule_b: D43 and D29 must hold the same samples")
+    se = _jackknife_se(_ln_sd_leave_one_out(z43) - _ln_sd_leave_one_out(z29))   # first: refuses m < 3, zero variance
     ratio = spread(z43) / spread(z29)
-    se = _jackknife_se(_ln_sd_leave_one_out(z43) - _ln_sd_leave_one_out(z29))
     lower = np.exp(np.log(ratio) - Z_Q4B * se)
     return {"ratio": ratio, "se_jk": se, "lower": lower, "T4": T4, "fires": lower > T4}
 
@@ -536,10 +574,14 @@ def q4_decision(z_E, z_D43, z_D29, ref_mask, T4, ids):
     """Q4 for the samples in use (1-D arrays, one value per sample): D29 iff rule (a) or rule (b) fires, else D43
     (the policy default, with E shown as a display row)."""
     ids = list(ids)
-    a = q4_rule_a(z_E, ref_mask)
-    b = q4_rule_b(z_D43, z_D29, T4)
-    if a["z_prime"].ndim != 1 or len(ids) != a["z_prime"].size:
-        raise ValueError("q4_decision takes one cohort (1-D) and one ID per sample")
+    arrays = {"z_E": np.asarray(z_E, dtype=float), "z_D43": np.asarray(z_D43, dtype=float),
+              "z_D29": np.asarray(z_D29, dtype=float), "ref_mask": np.asarray(ref_mask, dtype=bool)}
+    if any(a.ndim != 1 or a.size != len(ids) for a in arrays.values()):
+        raise ValueError("q4_decision takes one cohort (1-D z_E, z_D43, z_D29 and REF mask) and one ID per sample: shapes "
+                         + ", ".join(f"{k} {a.shape}" for k, a in arrays.items()) + f", ids {len(ids)}")
+    _require_finite("q4_decision", z_E=arrays["z_E"], z_D43=arrays["z_D43"], z_D29=arrays["z_D29"])
+    a = q4_rule_a(arrays["z_E"], arrays["ref_mask"])
+    b = q4_rule_b(arrays["z_D43"], arrays["z_D29"], T4)
     fired = [ids[i] for i in np.flatnonzero(a["fires"])]
     rule_a = {"fires": bool(a["any"]), "samples": fired, "b_E": float(a["b"]), "s_E_star": float(a["s_star"]),
               "m_ref": a["m_ref"], "c_E": a["cut"]}

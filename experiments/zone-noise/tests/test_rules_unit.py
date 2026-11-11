@@ -1,5 +1,6 @@
 """Unit tests of the estimators and the decision rules of Q1-Q4 (plan section 2, E7). Made-up numbers only."""
 import inspect
+import warnings
 
 import numpy as np
 import pytest
@@ -254,3 +255,132 @@ def test_q4_rule_b_paired_jackknife_matches_definition():
 def test_c_e():
     assert round(analysis.c_e(77), 2) == 4.12
     assert round(analysis.c_e(77), 4) == 4.1215
+
+
+# ---------------------------------------------------------------- refusals (review 1 of task 3): broken counting and degenerate input never pass silently
+
+def nan_at(z, i):
+    z = np.array(z, dtype=float)
+    z[i] = np.nan
+    return z
+
+
+def test_z_score_refuses_n_not_positive():
+    with pytest.raises(ValueError, match="n <= 0"):
+        analysis.z_score(0, 0)
+    with pytest.raises(ValueError, match="n <= 0"):
+        analysis.z_score([3, 1], [6, -1])
+    with pytest.raises(ValueError, match="n <= 0"):
+        analysis.z_score([[3, 1], [2, 2]], [[6, 4], [4, 0]])     # vectorised: one bad cohort is enough
+
+
+def test_pooled_verdict_refuses_non_finite_z():
+    ref = np.arange(147) < 77
+    z = nan_at(standardised(147, 1.0, 30), 5)
+    with pytest.raises(ValueError, match="not finite"):
+        analysis.pooled_verdict(z, ref, 1.3)
+    z = standardised(147, 1.0, 30)
+    z[100] = np.inf
+    with pytest.raises(ValueError, match="not finite"):
+        analysis.pooled_verdict(z, ref, 1.3)
+
+
+def test_one_half_verdict_refuses_non_finite_z():
+    with pytest.raises(ValueError, match="not finite"):
+        analysis.one_half_verdict(nan_at(standardised(77, 1.0, 31), 0), 1.3)
+
+
+def test_lower_tripwire_refuses_non_finite_z():
+    with pytest.raises(ValueError, match="not finite"):
+        analysis.lower_tripwire(nan_at(standardised(77, 1.0, 32), 40))
+
+
+def test_q1_describe_refuses_non_finite_z():
+    with pytest.raises(ValueError, match="not finite"):
+        analysis.q1_describe(nan_at(standardised(147, 1.0, 33), 146))
+
+
+def test_cell_cohort_refuses_non_finite_z():
+    ids = [f"S{i:03d}" for i in range(147)]
+    ref = np.arange(147) < 77
+    z = nan_at(standardised(147, 1.0, 34), 7)
+    with pytest.raises(ValueError, match="not finite"):
+        analysis.cell_cohort(z, ids, ref, 1.3, set())
+    with pytest.raises(ValueError, match="not finite"):              # also when the NaN sample is a carrier
+        analysis.cell_cohort(z, ids, ref, 1.3, {"S007"})
+
+
+def test_q4_decision_refuses_non_finite_z():
+    ids = [f"S{i:03d}" for i in range(147)]
+    ref = np.arange(147) < 77
+    zs = [standardised(147, 1.2, 35), standardised(147, 1.2, 36), standardised(147, 1.2, 37)]
+    for j in range(3):                                               # a NaN in z_E, in z_D43, in z_D29
+        args = [z.copy() for z in zs]
+        args[j][60] = np.nan
+        with pytest.raises(ValueError, match="not finite"):
+            analysis.q4_decision(args[0], args[1], args[2], ref, 1 / np.sqrt(0.88), ids)
+
+
+def test_q4_decision_checks_shapes_before_computing(monkeypatch):
+    def must_not_run(*a, **k):
+        raise AssertionError("a Q4 rule ran before the shapes were checked")
+
+    monkeypatch.setattr(analysis, "q4_rule_a", must_not_run)
+    monkeypatch.setattr(analysis, "q4_rule_b", must_not_run)
+    ids = [f"S{i:03d}" for i in range(147)]
+    ref = np.arange(147) < 77
+    z = standardised(147, 1.2, 38)
+    z2 = np.stack([z, z])
+    with pytest.raises(ValueError, match="q4_decision"):
+        analysis.q4_decision(z2, z2, z2, ref, 1.05, ids)                     # 2-D: more than one cohort
+    with pytest.raises(ValueError, match="q4_decision"):
+        analysis.q4_decision(z, z, z, ref[:-1], 1.05, ids)                   # REF mask one short
+    with pytest.raises(ValueError, match="q4_decision"):
+        analysis.q4_decision(z, z[:-1], z[:-1], ref, 1.05, ids)              # D43/D29 one short
+    with pytest.raises(ValueError, match="q4_decision"):
+        analysis.q4_decision(z, z, z, ref, 1.05, ids[:-1])                   # one ID short
+
+
+def test_jackknife_needs_m_at_least_3():
+    for m in (1, 2):
+        z = np.arange(float(m))
+        with pytest.raises(ValueError, match="m >= 3"):
+            analysis.jackknife_se_ln_s(z)
+        with pytest.raises(ValueError, match="m >= 3"):
+            analysis.upper_bound(z)
+        with pytest.raises(ValueError, match="m >= 3"):
+            analysis.q4_rule_b(z, z + 1.0, 1.05)
+    assert np.isfinite(analysis.jackknife_se_ln_s(np.array([0.0, 1.0, 3.0])))   # m = 3 is computable
+
+
+def test_jackknife_refuses_zero_variance():
+    with pytest.raises(ValueError, match="zero variance"):
+        analysis.jackknife_se_ln_s(np.full(20, 0.7))
+    with pytest.raises(ValueError, match="zero variance"):
+        analysis.lower_bound(np.full(20, 0.7))
+    zz = np.stack([standardised(20, 1.0, 39), np.full(20, 0.7)])             # vectorised: one flat cohort is enough
+    with pytest.raises(ValueError, match="zero variance"):
+        analysis.upper_bound(zz)
+    with pytest.raises(ValueError, match="zero variance"):
+        analysis.q4_rule_b(standardised(20, 1.0, 40), np.full(20, 0.7), 1.05)
+
+
+def test_cell_cohort_half_left_too_small_is_not_computable():
+    ids = [f"S{i:03d}" for i in range(147)]
+    ref = np.arange(147) < 77
+    z = standardised(147, 1.0, 41)
+    carriers = {ids[i] for i in range(77, 146)}                      # every TEST sample but one is a carrier
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        out = analysis.cell_cohort(z, ids, ref, 1.3, carriers)
+    assert out["n_carriers"] == 69
+    assert out["no_carriers"] is None
+    assert "TEST" in out["no_carriers_reason"] and "fewer than 2" in out["no_carriers_reason"]
+    assert out["variant_driven"] is False
+    assert out["all"]["verdict"] == "hard" and out["hard"]
+    assert out["q1_no_carriers"]["m"] == 78
+    # the normal case reports no reason
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        out = analysis.cell_cohort(z, ids, ref, 1.3, {"S003"})
+    assert out["no_carriers"]["m"] == 146 and out["no_carriers_reason"] is None
