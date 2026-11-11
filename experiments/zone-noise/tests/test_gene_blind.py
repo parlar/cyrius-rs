@@ -707,6 +707,43 @@ def test_s2a_out_dir_is_a_file(cohort, tmp_path):
     assert f.read_text() == "keep me\n"
 
 
+def test_s2a_out_dir_dangling_link(cohort, tmp_path):
+    """--out-dir that is a dangling symlink is refused up front (os.path.exists is False for it); exit 1, the link and
+    its missing target stay as they were."""
+    inputs = _inputs_with_json(cohort, tmp_path / "in", "Q03", "{not json\n")
+    link, target = tmp_path / "out_link", tmp_path / "nowhere"
+    link.symlink_to(target)
+    r = run_s2a(inputs, link, jobs=3)
+    print(f"GB S2a out dir a dangling link: 1 case; exit {r.returncode}; stderr {r.stderr.strip()!r}")
+    assert r.returncode == 1
+    assert "ERROR" in r.stderr and "is not a directory" in r.stderr
+    assert "Q03" not in r.stderr  # refused up front, before the per-sample work
+    assert link.is_symlink() and not target.exists()
+
+
+def test_s2a_no_site_names_names_sample(cohort, tmp_path):
+    """A sample with 0 names at the 234 site windows: exit 1 with the sample named, before any output."""
+    d = tmp_path / "in"
+    d.mkdir()
+    bam_dir = tmp_path / "bam"
+    bam_dir.mkdir()
+    s = mc.write_sample(bam_dir, "P03", site_file=SITE_FILE, bed=BED, seed=20261150, depth=40, site_depth=0, total_cn_raw=4.3)
+    for f in ("split.tsv", "positives.tsv"):
+        (d / f).write_bytes((cohort["in"] / f).read_bytes())
+    old = cohort["info"]["P03"]
+    lines = (cohort["in"] / "cohort.tsv").read_text().splitlines(keepends=True)
+    (d / "cohort.tsv").write_text("".join(ln.replace(old["bam"], s["bam"]).replace(old["json"], s["json"])
+                                          if ln.startswith("P03\t") else ln for ln in lines))
+    assert s["names"]["sites"] == set()
+    out = tmp_path / "out"
+    r = run_s2a(d, out, jobs=3)
+    print(f"GB S2a no site names: 1 sample of 22 with N = 0; exit {r.returncode}; stderr {r.stderr.strip()!r}")
+    assert r.returncode == 1
+    assert "ERROR" in r.stderr and "sample P03" in r.stderr and "N = 0" in r.stderr
+    assert "STOP:" not in r.stdout and r.stdout == ""
+    assert not out.exists() or not any(out.iterdir())
+
+
 # ---------------------------------------------------------------- the gene-blind rule, on the source text
 
 FORBIDDEN = ("query_sequence", "query_alignment_sequence", "get_forward_sequence", "query_qualities", "seq", "qual",
@@ -714,11 +751,13 @@ FORBIDDEN = ("query_sequence", "query_alignment_sequence", "get_forward_sequence
              "get_reference_sequence", "with_seq", "FastaFile", "faidx",
              # pysam 0.23 AlignedSegment aliases and accessors that read bases, qualities or tags
              "query", "qqual", "tags", "get_tag", "get_tags", "set_tag", "has_tag", "opt", "to_string", "tostring",
-             "get_aligned_pairs")
+             "get_aligned_pairs",
+             # AlignedSegment.to_dict() returns seq, qual and tags (the header's to_dict is not needed: SM is read from the text)
+             "to_dict")
 MUTANT_LINES = ("x = r.query_sequence", "y = getattr(r, 'qual')", "a = r.query", "b = r.qqual", "c = r.tags", "d = r.get_tag('NM')",
                 "e = r.get_tags()", "r.set_tag('XX', 1)", "f = r.has_tag('MD')", "g = r.opt('NM')", "h = r.to_string()",
                 "i = r.tostring()", "j = r.query_alignment_qualities", "k = r.get_reference_sequence()",
-                "m = r.get_aligned_pairs(with_seq=True)")
+                "m = r.get_aligned_pairs(with_seq=True)", "n = list(pr.alignment.to_dict().values())")
 
 
 def lint_hits(text):
@@ -743,15 +782,29 @@ def test_source_reads_no_base():
     assert hits == []
     assert mutant_words == sorted(["query_sequence", "qual", "query", "qqual", "tags", "get_tag", "get_tags", "set_tag", "has_tag",
                                    "opt", "to_string", "tostring", "query_alignment_qualities", "get_reference_sequence",
-                                   "get_aligned_pairs", "with_seq"])
+                                   "get_aligned_pairs", "with_seq", "to_dict"])
     assert lint_hits("r.query_name r.query_position min_base_quality") == []
 
 
 # Every attribute name gene_blind.py may access. pysam record / pileup / file attributes first, then the standard library
 # and the module's own (argparse namespace fields, analysis.py names).
+#
+# Names that also exist on pysam.AlignedSegment, PileupRead or PileupColumn (pysam 0.23.3, `dir()` of each class), and why
+# each is safe:
+#   AlignedSegment.header        - the file's AlignmentHeader (contigs, @RG lines); no read data. The module reads it from
+#                                  the AlignmentFile only, as text (`str(fh.header)`), never `to_dict` (forbidden).
+#   AlignedSegment.is_secondary, .is_supplementary, .is_duplicate, .is_unmapped - one bit of the FLAG field each.
+#   AlignedSegment.query_name    - the read name (QNAME), which the plan needs (A2 (ii), the thinning hash).
+#   PileupRead.alignment         - the record itself; on it only the flag bits and query_name above are allowed.
+#   PileupRead.is_del, .is_refskip - CIGAR-derived booleans (deletion / reference skip at the column).
+#   PileupRead.query_position    - an integer offset into the read (or None); not the base at that offset.
+#   PileupColumn.pileups         - the list of PileupRead objects of the column (bounded as above).
+#   PileupColumn.reference_pos   - the column's 0-based reference coordinate.
+# AlignmentHeader also has `get`, `items`, `keys`, `values` (dict-like over header records, still header only); the
+# module uses those names on plain dicts. Removed after the re-review: `to_dict` (on a record it returns seq, qual, tags).
 ALLOWED_ATTRS = frozenset({
     # pysam: AlignmentFile, PileupColumn, PileupRead, AlignedSegment (flags and name only), header
-    "AlignmentFile", "fetch", "pileup", "references", "header", "to_dict", "reference_pos", "pileups", "alignment",
+    "AlignmentFile", "fetch", "pileup", "references", "header", "reference_pos", "pileups", "alignment",
     "is_del", "is_refskip", "query_position", "query_name", "is_secondary", "is_supplementary", "is_duplicate", "is_unmapped",
     # analysis.py
     "CELLS", "CELL_ORDER", "N_SITES", "keep",
@@ -760,7 +813,7 @@ ALLOWED_ATTRS = frozenset({
     # standard library and builtin types
     "ArgumentParser", "add_argument", "add_parser", "add_subparsers", "parse_args", "print_usage", "exit",
     "Counter", "defaultdict", "futures", "ProcessPoolExecutor", "map", "get_context", "DictReader", "dumps", "load",
-    "isfinite", "sqrt", "path", "isdir", "isfile", "exists", "basename", "join", "listdir", "makedirs",
+    "isfinite", "sqrt", "path", "isdir", "isfile", "lexists", "basename", "join", "listdir", "makedirs",
     "median", "fmean", "stdev", "run", "returncode", "stdout", "stderr", "write", "flush", "TemporaryDirectory",
     "add", "append", "update", "union", "get", "items", "keys", "values", "endswith", "startswith", "partition",
     "rpartition", "replace", "rstrip", "strip", "splitlines", "__name__",
@@ -778,10 +831,65 @@ def test_source_attribute_allow_list():
     used = attribute_names(text)
     outside = sorted(used - ALLOWED_ATTRS)
     mutant = sorted(attribute_names(text + "\ndef _mutant(r, pr):\n    return r.query_sequence, pr.alignment.get_tag('NM')\n") - ALLOWED_ATTRS)
+    mutant_dict = sorted(attribute_names(text + "\ndef _mutant(pr):\n    return list(pr.alignment.to_dict().values())\n") - ALLOWED_ATTRS)
     pysam_used = {"query_name", "query_position", "is_del", "is_refskip", "is_secondary", "is_supplementary", "is_duplicate",
                   "is_unmapped", "alignment", "pileups", "reference_pos", "references", "header"}
     print(f"GB source attribute allow-list: {len(used)} attribute names used in gene_blind.py, {len(ALLOWED_ATTRS)} allowed; "
-          f"outside {outside}; mutant source outside {mutant}")
+          f"outside {outside}; unused allowed {sorted(ALLOWED_ATTRS - used)}; mutant source outside {mutant}; "
+          f"mutant to_dict outside {mutant_dict}")
     assert len(used) > 50 and pysam_used <= used  # the parse saw the module's real accesses
     assert outside == []
+    assert ALLOWED_ATTRS - used == set()  # no allowed name the module does not need
     assert mutant == ["get_tag", "query_sequence"]
+    assert mutant_dict == ["to_dict"]
+
+
+# Names that would reach an attribute, a module or code without writing the attribute name (dynamic access).
+DYNAMIC_NAMES = frozenset({"getattr", "setattr", "delattr", "vars", "eval", "exec", "compile", "__import__", "globals", "locals",
+                           "dir", "__getattribute__", "__dict__"})
+DYNAMIC_MODULES = frozenset({"operator", "importlib"})
+
+
+def dynamic_uses(text):
+    """(names used, modules imported) of DYNAMIC_NAMES / DYNAMIC_MODULES: every ast Name, Attribute attr, imported name,
+    import alias and imported module (top-level package) is looked at."""
+    names, modules = set(), set()
+    for n in ast.walk(ast.parse(text)):
+        if isinstance(n, ast.Name):
+            names.add(n.id)
+        elif isinstance(n, ast.Attribute):
+            names.add(n.attr)
+        elif isinstance(n, ast.Import):
+            for a in n.names:
+                modules.add(a.name.split(".")[0])
+                names.update(x for x in (a.name, a.asname) if x)
+        elif isinstance(n, ast.ImportFrom):
+            modules.add((n.module or "").split(".")[0])
+            for a in n.names:
+                names.update(x for x in (a.name, a.asname) if x)
+    return sorted(names & DYNAMIC_NAMES), sorted(modules & DYNAMIC_MODULES)
+
+
+def test_source_no_dynamic_access():
+    """gene_blind.py uses none of getattr, setattr, delattr, vars, eval, exec, compile, __import__, globals, locals, dir,
+    __getattribute__, __dict__ and imports neither operator nor importlib, so no attribute can be reached by a computed
+    string (which neither the word lint nor the attribute allow-list would see)."""
+    text = GENE_BLIND.read_text()
+    real = dynamic_uses(text)
+    mutants = {
+        "getattr": "\ndef _mutant(r):\n    return getattr(r, \"query_\" + \"sequence\")\n",
+        "__dict__": "\ndef _mutant(r):\n    return r.__dict__\n",
+        "vars": "\ndef _mutant(r):\n    return vars(r)\n",
+        "import operator": "\nimport operator\n",
+        "from importlib": "\nfrom importlib import import_module\n",
+        "builtins.eval": "\nimport builtins\nx = builtins.eval('1')\n",
+    }
+    got = {k: dynamic_uses(text + m) for k, m in mutants.items()}
+    print(f"GB source dynamic access: {len(DYNAMIC_NAMES)} names and {len(DYNAMIC_MODULES)} modules checked over "
+          f"{len(text.splitlines())} lines of gene_blind.py: names {real[0]}, modules {real[1]}; {len(mutants)} mutants: {got}")
+    assert len(text.splitlines()) > 100
+    assert real == ([], [])
+    assert lint_hits(mutants["getattr"]) == []  # the word lint alone misses the computed name
+    assert got == {"getattr": (["getattr"], []), "__dict__": (["__dict__"], []), "vars": (["vars"], []),
+                   "import operator": ([], ["operator"]), "from importlib": ([], ["importlib"]),
+                   "builtins.eval": (["eval"], [])}

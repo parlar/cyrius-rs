@@ -180,10 +180,17 @@ def thinning_q(d_s):
 
 def read_group_samples(bam_path):
     """The set of `SM` values of the `@RG` header lines; an `@RG` line without SM adds None (a BAM without `@RG` gives
-    the empty set), so either is a mismatch in A2 (i)."""
+    the empty set), so either is a mismatch in A2 (i). Read from the header text (no read data)."""
     with pysam.AlignmentFile(bam_path, "rb") as fh:
-        rgs = fh.header.to_dict().get("RG", [])
-    return {rg.get("SM") for rg in rgs}
+        text = str(fh.header)
+    out = set()
+    for line in text.splitlines():
+        fields = line.split("\t")
+        if fields[0] != "@RG":
+            continue
+        sm = [f[3:] for f in fields[1:] if f.startswith("SM:")]
+        out.update(sm if sm else [None])
+    return out
 
 
 def _sorted_sm(values):
@@ -477,6 +484,8 @@ def _sample_work(task):
     q_s = thinning_q(d_s)
     sets = site_names(bam, site_file)
     union = set().union(*sets)
+    if not union:
+        raise ValueError("N = 0: no read name at the 234 site windows (A3 needs at least one)")
     return {
         "sample": sample, "D_s": d_s, "q_s": q_s, "sm": _sorted_sm(read_group_samples(bam)),
         "site_union": sorted(union), "window_names": sorted(window_names(bam, *name_window)),
@@ -543,7 +552,7 @@ def s2a(args):
     site_positions(args.site_file)
     norm_rows(args.bed)
     dup_window, name_window = _parse_window(args.dup_window), _parse_window(args.name_window)
-    if os.path.exists(args.out_dir) and not os.path.isdir(args.out_dir):
+    if os.path.lexists(args.out_dir) and not os.path.isdir(args.out_dir):  # lexists: a dangling link is refused too
         raise ValueError(f"out dir {args.out_dir} exists and is not a directory")
     if os.path.isdir(args.out_dir) and os.listdir(args.out_dir) and not args.force:
         raise ValueError(f"out dir {args.out_dir} is not empty (use --force to overwrite)")
