@@ -215,3 +215,81 @@ byte comparison listed under "Facts"). No check T0-T5 and no pass mark changes.
 Output goes to `~/cyrius-research/structure-review/switch-truth/`. The script is
 `experiments/switch-truth/switch_truth.py`. The step-finder test itself, and any use of
 reads, is a later record.
+
+---
+
+## Result (2026-11-11)
+
+Run at code commit `9a0dd50`:
+`python3 experiments/switch-truth/switch_truth.py run ~/cyrius-research/structure-review/switch-truth`
+(exit 0). Output there: `report.md` (sha256 `e7d2b791958dc5a4…`), `copies.tsv` (`837f15bb6040da67…`),
+`sample_sites.tsv`, `sample_zones.tsv`, `switches.tsv`, `t0_source.tsv`, `haps.fa`.
+
+**Outcome: every locked check passes or is met. The table is usable as truth, with the
+limits below.**
+
+| Check | Measured |
+|---|---|
+| Self-test | T1 PASS: 2 copies on GRCh38, 114 of 114 sites each, 210 coordinate projections per copy, 0 off. Swap mutant: T1 fails. Shift mutant: coordinate test fails (209 of 210 off). Planted (i), (ii), (iii): PASS. |
+| T0 | 464 haplotypes rebuilt. **Only 198 are byte-identical to the stored `panel_haps.fa`**, so by the rule the rebuilt sequences are used. 23 haplotypes with a missing allele, 9 with a record skipped by `bcftools consensus`, 0 odd. 19 samples excluded; 17 of the 210 with a BAM (limit 21): continue. |
+| T2 | **PASS.** NA18565 and HG00423: real assembly and VCF route give the same copies, tails and 114-character strings on all four haplotypes. |
+| T3 | **PASS.** 302 of 302 haplotypes of plain-labelled, non-excluded samples are [6-tail mostly-6 copy, 7-tail mostly-7 copy]. |
+| T4 | HG03225: haplotype 1 has no CYP2D6-type copy (rule holds). The others are reported below. |
+| T5 | **MET.** 193 usable samples; 30 carry a switch; 2 different gaps: sites 8\|9 in 25 samples (43 copies), sites 73\|74 in 5 samples (6 copies). Tracts: 0. Samples with a patch: 54. |
+| Baseline | 59 of 193 usable samples carry something the old labels cannot express (almost all are single-site patches). |
+
+**My predictions.** T0 "all 464 identical": **wrong**, 198. T1, mutants, planted: right. T2
+(60 %): passed. T3: right. T5 "fewer than 10 samples with a switch away from sites 8|9":
+right (5), and the two-gaps clause was met by exactly those 5.
+
+**Known samples, as found (they decide nothing).**
+
+- NA18959 (`*2/*36+*10`): one haplotype with a plain copy, the other with a plain copy plus a
+  copy that is CYP2D7-type at sites 3-8 and CYP2D6-type from site 9, with a spacer tail.
+- NA18565 (`*10/*36x2` by GeT-RM; this caller prints both `*36/*36+*10` and `*10/*36x2`):
+  haplotype 1 has one gene with CYP2D7-type exon 9 only (sites 7-8, no spacer tail);
+  haplotype 2 has a plain copy plus a copy that is CYP2D7-type at sites 3-8 with a spacer
+  tail. Real assembly and VCF route agree.
+- HG002: two plain haplotypes.
+- HG00423 (`*10/*10x2` by GeT-RM; this caller says `*10/*36+*10`): the extra copy is
+  CYP2D6-type at exon 9 (sites 7-8) and CYP2D7-type only downstream of it (sites 3-6), with
+  a spacer tail; the switch lies between site 6 and site 7. Real assembly and VCF route
+  agree. Looked at; decides nothing here.
+
+### Post hoc (not part of the locked checks; decides nothing)
+
+Scripts were run inline against the outputs; numbers are from those runs.
+
+- **The stored panel against the rebuilt sequences.** The 266 that differ are 1 to 16
+  bases shorter in the stored file (2 bases in 116, 5 in 65, 4 in 48). Typed copies, tails
+  and strings are the same in all 266. So the difference does not reach the table. Why the
+  stored file differs is not found.
+- **States.** Over all copies of all 464 haplotypes: 58,108 `6`, 53,576 `7`, 32 `x`, 4 `c`.
+- **CYP2D8P.** The 3,660-base stretch chr22:42149885-42153544 is found exactly once (at
+  least 3,000 bases aligned, at most 2 % different) in each of the 464 haplotypes. The
+  "hits dropped" count of T0 (0 in 59 haplotypes, 1 in 405) is therefore a reporting
+  difference of the aligner, not a missing gene.
+- **Where the switches are.** Among usable samples every switch is "7>6" (CYP2D7-type at
+  the exon 9 end). Sites 8|9 and 73|74 are both borders of today's zones. **No usable
+  sample has a switch inside a zone.** Over all 232 samples there are three more: HG00290
+  (73|74, "6>7"; excluded, missing alleles), HG00423 and HG02080 (6|7, inside zone 3-8;
+  HG00423 has no run in `exp-H8`, HG02080 is excluded).
+- **Uneven truth inside a zone** comes from single sites: site 5 (28 usable samples carry
+  the CYP2D7 base on a CYP2D6-type copy), site 71 (27 usable samples have a copy with
+  neither base), then sites 56, 9, 76, 79 (5 to 7 samples each) and a few singletons.
+
+### What this means
+
+- The table can serve as truth for where a switch sits, to the pair of sites, on 193
+  samples with reads on disk.
+- **A step-finder cannot show any gain on these samples**: all 30 switches lie on borders
+  the zones already have. A real-sample test could only check "the right border". The one
+  usable-quality case of a switch inside a zone is HG00423, a benchmark relative.
+- So "describe a misfit by its zone" is, on this evidence, as good as a step-finder for
+  what occurs in 193 assembled people. The case for a finer split rests on one structure:
+  the switch between sites 6 and 7 (downstream of exon 9), which is what the display split
+  3-6 | 7-8 would show.
+- Not measured here: anything about reads.
+
+Open for the owner: whether to drop the step-finder test and keep "report the zone" plus
+the 3-6 | 7-8 split, or to test a step-finder on planted cases.
