@@ -1,0 +1,122 @@
+# K0: does a structure tag fix the copy numbers per zone? — Gate Record
+
+> This is a **gate record**, not an implementation plan. It locks one cheap check and
+> its decision rules **before** the check runs. Commit order: this file (`plan:`) →
+> the check program (`code:`) → the outcome (`result:`). No sample data is read. Nothing
+> in `src/` changes.
+
+**Why this check.** The owner decided (2026-11-11) that every call will carry an evidence
+table: for each signal, what was measured, what the call predicts, and whether they fit.
+One row is "copies per gene zone against the call". That row needs a source for "what the
+call predicts". Two sources exist in the code:
+
+1. the fixed table `CNVTAG_ENTRIES` (tag → total, exon 9, middle, upstream), and
+2. the zone values the tag picker `get_cnvtag` itself worked from.
+
+If the two disagree, a row built on the table would report a misfit that the caller made
+itself. The review in `~/cyrius-research/structure-review/REVIEW.md` names this check K0
+and says its recommendation is provisional until it has run.
+
+**Principle.** A prediction shown in an evidence row must come from one stated source,
+and that source must agree with the rule that made the call.
+
+---
+
+## Facts this record rests on
+
+| Fact | How I know |
+|---|---|
+| `get_cnvtag` reads the per-site calls in four zones by site index: [3,9), [9,40), [40,74), [74,end). Sites [0,3) are not read; `rep` is the constant 2. | Read `cyrius-rs/src/caller/cnv_hybrid.rs:3-7, 42-134`. |
+| A zone's value is the mode of its sites if the mode has at least 4, 18, 19 and 25 sites (in zone order). | Read `cnv_hybrid.rs:8-11, 21-40`. |
+| With `spacer_cn = None`, the exon 9 zone value comes from sites [3,9); with a spacer value it is `total − spacer`, adjusted by the exon 9 call. If still none, the exon 9 call is used. | Read `cnv_hybrid.rs:99-125`. |
+| A missing value in zone [9,40) or [40,74) is filled from the other one. | Read `cnv_hybrid.rs:67-74`. |
+| No tag is returned unless the upstream zone equals `total − 2`. | Read `cnv_hybrid.rs:140`. |
+| After the zone values are set, the tag depends only on `total_cn` and those values. | Read `cnv_hybrid.rs:127-214`; **checked by arm S below, not assumed**. |
+| There are 117 sites, so the zones hold 6, 31, 34 and 43 sites, each above its minimum. | Measured: `grep -vc '^#' cyrius-rs/data/CYP2D6_SNP_38.txt` → `117`. |
+| The table has 28 rows of (tag, total, exon9_and_downstream, exon9_to_intron1, intron1_upstream). It has 3 D6 columns; the picker has 4 zones. The table's middle column covers both [9,40) and [40,74). | Read `cyrius-rs/src/caller/call_variants.rs:39-68`. |
+| Rows `cn2` and `exon9hyb_star5` are both `(4, 2, 2, 2)`. | Read `call_variants.rs:48-49`. |
+| The same table sets the expected D6 copies at variant sites (`get_total_cn_per_site`), which is the `n` of the per-site copy call. | Read `call_variants.rs:139-174, 232`. |
+| A tag outside the 28 is turned into a no-call. | Read `reportable_cnvtag`, `call_variants.rs:94-96`. |
+
+## What is computed
+
+A program `cyrius-rs/examples/k0_tag_table.rs` calls the real `get_cnvtag` and reads the
+real table through `cnvtag_lookup_table()` and `CNV_ACCEPTED`.
+
+**Arm E (zone values given directly).** For every `total_cn` in 0..=10 and every choice of
+the four zones from {none, 0, 1, …, 8}: build 117 per-site calls where each zone's sites
+all hold that zone's value (or are all empty for "none"), with `spacer_cn = None` and the
+exon 9 call `None`. Each zone has 10 choices, so that is 11 × 10⁴ = 110,000 calls. Record
+`(total_cn, returned zone values, returned tag)`.
+
+**Arm S (spacer path).** For every `total_cn` in 0..=10, `spacer_cn` in 0..=10, exon 9 call
+in {none, 0..=8}, and the three other zones from {none, 0..=8}, with the exon 9 sites
+empty: record the same triple. This arm exists to test my reading that the tag depends
+only on `total_cn` and the returned zone values: every triple of arm S must also occur in
+arm E.
+
+A **vector** is `(total_cn; exon9, [9,40), [40,74), upstream)` as returned by the picker.
+It is **complete** when none of the four is "none", otherwise **partial**.
+
+## Checks and decision rules (locked)
+
+**C0, reading check.** If any arm S triple is missing from arm E, my reading of the code
+is wrong. Stop and report; draw no other conclusion.
+
+**C1, does the table agree with the picker?** A complete vector agrees with a table row
+when total, exon 9 and upstream are equal and both middle zones equal the row's middle
+column. A tag agrees when every complete vector that produces it agrees with its row.
+`N_disagree` = the number of the 28 tags that are produced by at least one complete vector
+and do not agree.
+
+| Outcome | Decision |
+|---|---|
+| `N_disagree` = 0 | The table may be the source of "what the call predicts". |
+| 1 ≤ `N_disagree` ≤ 6 | The zone row stays, but it must predict from the picker's own returned vector, never from the table. Each disagreeing tag goes to the owner as a possible error in the expected copies at variant sites. |
+| `N_disagree` ≥ 7 (a quarter of 28) | A tag does not fix the zone copies well enough. The "zone profile against the call" row is dropped from the minimal table and the design goes back to the owner. |
+
+**C2, table collisions.** Every pair of tags with identical rows is listed. No threshold:
+each pair is a question for the owner.
+
+**C3, dead rows.** Every one of the 28 tags that no complete vector produces is listed.
+
+**C4, tags given on incomplete evidence.** Every tag produced by a partial vector is listed
+with the zone that was empty. The consequence is fixed now: for such a call the evidence
+table prints "not judged" for that zone, never "fits".
+
+**C5, shapes the picker can name but the list refuses.** Tags outside the 28 that come from
+complete vectors with `total_cn` ≤ 8 and zone values ≤ 6: their number and names. For
+information only.
+
+**What ends the idea:** the third outcome of C1. C0 failing ends this check, not the idea.
+
+## The check must be able to fail
+
+The agreement test of C1 is also run on two made-up rows inside the program, and both
+lines go into the result:
+
+- a row copied from a vector the picker produced must report "agrees";
+- the same row with one zone changed by 1 must report "does not agree".
+
+## What I expect, written before running
+
+PREDICTED (not run by me). Two review agents ran their own ports of this logic and
+reported; I have not checked their numbers:
+
+- `N_disagree` = 4: `exon9hyb_star5` (exon 9 is 1 in the picker, 2 in the table),
+  `star13intron1`, `dup_star13intron1` and `star13_star68` (vectors whose two middle
+  zones differ).
+- one table collision, `cn2` with `exon9hyb_star5`.
+
+PREDICTED from reading the code, not run: `cn2` is also produced with the exon 9 zone
+empty (the fall-through at `cnv_hybrid.rs:206-212` does not look at exon 9).
+
+Knowing these reports, the thresholds of C1 were not chosen to move the predicted
+outcome across a line: 4 sits in the middle of the 1-6 band.
+
+## Scope
+
+- K0 here is the table check only. The review also filed "which cluster definition, 21
+  or 12" under K0; that is a question about site layout and moves to K1.
+- Output goes to `~/cyrius-research/structure-review/k0/` (`report.md`, `vectors.tsv`).
+  The outcome is appended to this file in the `result:` commit.
