@@ -1,6 +1,6 @@
 """Session fixtures of the zone-noise instrument tests (made-up data only).
 
-Paths are derived from this file's location: tests/ -> experiments/zone-noise -> repository root.
+The shared helpers and path constants live in `helpers.py` (tests import them from there).
 """
 import subprocess
 import sys
@@ -8,17 +8,13 @@ from pathlib import Path
 
 import pytest
 
-TESTS_DIR = Path(__file__).resolve().parent
-ZN_DIR = TESTS_DIR.parent
-REPO_DIR = ZN_DIR.parent.parent
-CRATE_DIR = REPO_DIR / "cyrius-rs"
-SITE_FILE = CRATE_DIR / "data" / "CYP2D6_SNP_38.txt"
+# `import helpers` and `import analysis` work when pytest runs from experiments/zone-noise (or anywhere else).
+_TESTS = Path(__file__).resolve().parent
+for _p in (_TESTS.parent, _TESTS):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
-# `import analysis` works when pytest runs from experiments/zone-noise (or anywhere else).
-if str(ZN_DIR) not in sys.path:
-    sys.path.insert(0, str(ZN_DIR))
-if str(TESTS_DIR) not in sys.path:
-    sys.path.insert(0, str(TESTS_DIR))
+from helpers import CRATE_DIR, MADEUP_FILES, run_counts, run_madeup  # noqa: E402
 
 
 @pytest.fixture(scope="session")
@@ -31,25 +27,6 @@ def example_bins():
     for name, path in bins.items():
         assert path.is_file(), f"{name} binary missing after build: {path}"
     return bins
-
-
-def run_madeup(bin_path, out_dir):
-    r = subprocess.run([str(bin_path), str(out_dir)], capture_output=True, text=True)
-    assert r.returncode == 0, f"noise_madeup failed ({r.returncode}):\n{r.stderr}"
-    return r
-
-
-def run_counts(bin_path, bam, sample, out):
-    return subprocess.run(
-        [str(bin_path), "--bam", str(bam), "--sample", sample, "--out", str(out)],
-        capture_output=True, text=True,
-    )
-
-
-MADEUP_FILES = (
-    "madeup.bam", "madeup.bam.bai", "expected.tsv", "expected_mutant_dup_counted.tsv",
-    "expected_mutant_room_ge.tsv", "probe.bam", "probe.bam.bai", "probe.tsv",
-)
 
 
 @pytest.fixture(scope="session")

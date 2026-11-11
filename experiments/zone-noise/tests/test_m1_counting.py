@@ -12,7 +12,7 @@ import pysam
 import pytest
 
 import analysis
-from conftest import MADEUP_FILES, SITE_FILE, run_counts, run_madeup
+from helpers import MADEUP_FILES, SITE_FILE, run_counts, run_madeup
 
 N_SITES = 117
 N_HAND = 4448  # plan section 8, M1: "4,448 hand-labelled cases"
@@ -61,6 +61,16 @@ def c1_diff(names, walk):
             bad_sites.append(i)
             bad_names |= d6 | d7
     return N_SITES, bad_sites, bad_names
+
+
+def c1_direction(names, walk):
+    """Direction of a C1 difference: (names in the output but not in the expectation, names in the expectation but not
+    in the output), each as a set over all sites and both bases."""
+    extra, missing = set(), set()
+    for i in range(N_SITES):
+        extra |= (names["d6"][i] - walk["D6"][i]) | (names["d7"][i] - walk["D7"][i])
+        missing |= (walk["D6"][i] - names["d6"][i]) | (walk["D7"][i] - names["d7"][i])
+    return extra, missing
 
 
 def c1b_diff(names, hand):
@@ -130,6 +140,11 @@ def test_m1_mutant_dup_counted(madeup, madeup_names):
     assert len(bad) == N_SITES
     assert len(bad_names) == 2 * N_SITES
     assert all(nm.endswith("dup_d6") for nm in bad_names)
+    # direction: every differing name is in the mutant expectation and absent from the real output
+    extra, missing = c1_direction(names, walk)
+    print(f"M1 mutant dup_counted direction: in output only {len(extra)}, in mutant expectation only {len(missing)}")
+    assert extra == set()
+    assert missing == bad_names
 
 
 def test_m1_mutant_room_ge(madeup, madeup_names):
@@ -143,6 +158,12 @@ def test_m1_mutant_room_ge(madeup, madeup_names):
     end_counted = sum(1 for nm, (_, a, _b) in hand.items() if nm.endswith("end_d6") and a)
     assert len(bad_names) == 2 * N_SITES + end_counted
     assert len(bad) == N_SITES
+    # direction: the mutant rule (room >=) drops these reads, so every differing name is in the real output and
+    # absent from the mutant expectation (the reverse of the dup_counted mutant, which counts reads the real rule drops)
+    extra, missing = c1_direction(names, walk)
+    print(f"M1 mutant room_ge direction: in output only {len(extra)}, in mutant expectation only {len(missing)}")
+    assert missing == set()
+    assert extra == bad_names
 
 
 def test_m1_mutant_swap(madeup, madeup_names):
@@ -184,6 +205,7 @@ def test_m1_no_chr22_contig(example_bins, tmp_path):
     left = sorted(p.name for p in tmp_path.iterdir())
     print(f"\nM1 no-chr22: exit status {r.returncode}, files after run {len(left)} ({left})")
     assert r.returncode != 0
+    assert "contig chr22 not in the header" in r.stderr, r.stderr
     assert not out.exists()
     assert left == ["nochr22.bam", "nochr22.bam.bai"]
 
@@ -218,7 +240,8 @@ def test_m1_stdout_lines(example_bins, madeup, madeup_names, tmp_path):
 
 
 def test_m1_names_file_format(madeup_names):
-    raw = gzip.open(madeup_names, "rb").read()
+    with gzip.open(madeup_names, "rb") as fh:
+        raw = fh.read()
     obj = json.loads(raw)
     assert list(obj) == ["contig", "d6", "d7", "format", "n_sites", "sample"]
     assert obj["contig"] == "chr22" and obj["format"] == "zone-noise-names-v1"
@@ -233,17 +256,24 @@ def test_m1_names_file_format(madeup_names):
 
 
 def test_m1_load_names_rejects(tmp_path, madeup_names):
-    good = json.loads(gzip.open(madeup_names, "rb").read())
+    with gzip.open(madeup_names, "rb") as fh:
+        good = json.loads(fh.read())
     bad_cases = {
         "format": {**good, "format": "zone-noise-names-v0"},
         "n_sites": {**good, "n_sites": 116},
         "d6_len": {**good, "d6": good["d6"][:-1]},
         "d7_len": {**good, "d7": good["d7"] + [[]]},
+        "no_sample": {k: v for k, v in good.items() if k != "sample"},
+        "no_contig": {k: v for k, v in good.items() if k != "contig"},
+        "d6_repeat": {**good, "d6": [good["d6"][0] + good["d6"][0][:1]] + good["d6"][1:]},
+        "d7_repeat": {**good, "d7": good["d7"][:-1] + [good["d7"][-1] + good["d7"][-1][:1]]},
     }
+    assert good["d6"][0] and good["d7"][-1]  # the repeat cases really repeat a name
     for label, obj in bad_cases.items():
         p = tmp_path / f"{label}.json.gz"
         with gzip.open(p, "wb") as fh:
             fh.write(json.dumps(obj).encode())
+        # a KeyError (missing key) is not a ValueError and fails here
         with pytest.raises(ValueError):
             analysis.load_names(p)
     loaded = analysis.load_names(madeup_names)
@@ -266,7 +296,8 @@ def test_m1_probe_outputs(madeup):
         rows = list(csv.reader(fh, delimiter="\t"))
     assert rows[0] == ["site", "name", "pos_d6"]
     assert rows[1:] == [[str(i), f"probe_{i}", str(d6_pos[i])] for i in PROBE_SITES]
-    reads = list(pysam.AlignmentFile(str(madeup["probe.bam"]), "rb").fetch("chr22"))
+    with pysam.AlignmentFile(str(madeup["probe.bam"]), "rb") as bam:
+        reads = list(bam.fetch("chr22"))
     by_name = {r.query_name: r for r in reads}
     assert len(reads) == len(by_name) == len(PROBE_SITES)
     for i in PROBE_SITES:
