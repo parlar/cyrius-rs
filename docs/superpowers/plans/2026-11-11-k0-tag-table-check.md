@@ -129,3 +129,73 @@ own stated range (`total_cn` ≤ 8, zone values ≤ 6).
   or 12" under K0; that is a question about site layout and moves to K1.
 - Output goes to `~/cyrius-research/structure-review/k0/` (`report.md`, `vectors.tsv`).
   The outcome is appended to this file in the `result:` commit.
+
+---
+
+## Result (2026-11-11)
+
+Run at code commit `03f3fb2`:
+`cargo run --release --example k0_tag_table -- ~/cyrius-research/structure-review/k0`
+(exit 0). Output: `~/cyrius-research/structure-review/k0/report.md` and `vectors.tsv`.
+
+**Outcome: C1 lands in its third branch. By the locked rule, the "zone profile against the
+call" row is dropped from the minimal table as designed, and the design goes back to the
+owner.**
+
+| Check | Measured |
+|---|---|
+| Runs | arm E 228,096 calls, 193,248 distinct returned vectors, 6,577 with a tag; arm S 2,090,880 calls, 163,968 distinct (vector, tag) pairs |
+| C0 | holds: 0 arm E vectors with two tags, 0 arm S pairs missing from arm E |
+| Control | vector `cn2` T=4 (2,2,2,2): against its own row `agrees = true`; against the row with exon 9 raised by 1 `agrees = false` |
+| C1 | **`N_disagree` = 23 of 28** |
+| C2 | one pair of identical rows: `cn2` and `exon9hyb_star5`, both T=4 (2,2,2) |
+| C3 | no dead rows |
+| C4 | 13 of the 28 tags are also given when a zone is empty |
+| C5 | 405 tag names outside the list, from 1,241 complete vectors (total ≤ 8, zones ≤ 6) |
+| Counts in the C5 range | 21,609 complete vectors; 2,401 with upstream = total − 2; of all 21,609, 127 get a tag in the list, 1,241 a tag outside it, and 1,033 of the 2,401 get no tag |
+
+The five tags that agree: `star5_star5`, `star5_star5_star68`, `cn2`, `dup_star13`,
+`dup_exon9hyb`.
+
+**My prediction was wrong.** I wrote `N_disagree` = 4. It is 23. The review agents and I
+had looked only for vectors whose two middle zones differ. Most of the disagreement is in
+the exon 9 zone.
+
+**C4 in short.** `cn2` is given with the exon 9 zone empty, T=4 (-,2,2,2), as predicted.
+`cn3` to `cn6` are given with both middle zones empty, for example T=5 (3,-,-,3).
+`star13intron1` and `star13intron1_star13intron1` are given with the exon 9 zone empty.
+
+### Post hoc reading (not part of the locked check)
+
+Computed afterwards with `~/cyrius-research/structure-review/k0/posthoc.py` on
+`vectors.tsv`. These numbers decide nothing; they describe what the 23 are.
+
+- Some vectors the picker accepts cannot exist: a zone with more D6 copies than there are
+  gene copies in total, for example `star13_star13` from T=2 (10,0,0,0). Leaving those out
+  (every zone ≤ total), `N_disagree` is 22. The outcome does not rest on impossible vectors.
+- Of those 22, 18 differ from their row in the exon 9 zone only, and 4 also in a middle
+  zone (`star13intron1_star13intron1`, `star13intron1`, `dup_star13intron1`, `cn4`).
+- Why the exon 9 zone varies inside one tag (read, `cnv_hybrid.rs:219-244`): the picker
+  cancels `exon9hyb` against `star5` and `dup` against `star13`. So at total 5 the tag
+  `exon9hyb` is given for exon 9 = 2, 1 and 0, and `star68` for exon 9 = 0 to 5. Checked
+  by hand for T=5 (1,3,3,3): events `exon9hyb` ×2 and `star5` ×1, copy check 2+2−1 = 3 =
+  upstream, one pair cancels, tag `exon9hyb`.
+- One tag has a single possible vector and a row that differs from it: `exon9hyb_star5`,
+  picker T=4 (1,2,2,2), table T=4 (2,2,2). That is a wrong table row, not a lossy tag.
+- How far the exon 9 column reaches (measured, counted in the data files): the table's
+  exon 9 value sets the expected copies for sites at or below 42126611. That is 1 of the
+  140 target variants (the exon 9 conversion at 42126611) and 2 of the 19 homology-region
+  variants (42126578, 42126605).
+
+### What this means
+
+- A tag is a lossy name for what the picker saw. For 23 of 28 tags it does not say how
+  many D6 copies each zone has. Nothing that needs zone copies should be predicted from
+  the tag or from `CNVTAG_ENTRIES` alone.
+- The picker's own returned vector does carry that information, and it is already in the
+  output as `CNV_consensus`.
+- Not measured here: how often real samples have a vector that differs from their tag's
+  row. That needs sample output, which this check was not allowed to read.
+
+Open for the owner: whether the evidence row is rebuilt on the returned vector, and what
+to do with the `exon9hyb_star5` row.
