@@ -559,8 +559,9 @@ def test_pass_gate_never_true_and_names_u2():
     r6 = analysis.r6_cohort(q5, {"D43": t}, ids, ref)
     pos = {"D43": {"k": np.full(17, 100), "n": np.full(17, 300)}}
     r7 = analysis.r7_cohort(q5, pos, [f"Q{i}" for i in range(17)])
+    lay = layout_at_step(4)
     for q4 in ("D43", "D29"):
-        gate = analysis.pass_gate(["D43"], {"D43": True}, q5, r6, r7, q4)
+        gate = analysis.pass_gate(["D43"], {"D43": True}, q5, r6, r7, q4, lay, lay)
         json.dumps(gate, sort_keys=True)
         assert len(gate["rows"]) == 1
         row = gate["rows"][0]
@@ -576,5 +577,152 @@ def test_pass_gate_never_true_and_names_u2():
         for key in ("direction_1", "direction_2", "pooled"):
             assert c[f"r6_label_{key}_below_0_9"] == r6["rows"]["D43"]["label"][key]["below_0_9"]
         assert c["d_row_display_only"] == (q4 == "D29")
-    none = analysis.pass_gate([], {}, {"status": "no row"}, {"status": "no row"}, {"status": "no row"}, "D43")
+    none = analysis.pass_gate([], {}, {"status": "no row"}, {"status": "no row"}, {"status": "no row"}, "D43", lay, lay)
     assert none["status"] == "no row" and none["rows"] == []
+
+
+# ---------------------------------------------------------------- fixes after review 1
+
+def layout_at_step(step):
+    """The q2_cascade layout of a given step (hard cells chosen so that the walk stops there)."""
+    hard = {1: set(ROWS7), 2: set(ROWS7) - {"B_P"}, 3: {"BC"}, 4: {"A", "D43"}}[step]
+    lay = analysis.q2_cascade({c: c in hard for c in ROWS7})
+    assert lay["step"] == step
+    return lay
+
+
+def gate_setup(cells, n_fire=0, seed=6400):
+    """A made-up cohort with K_ref = cells (no carriers), its Q5, R6 and R7 (17 positives, n = 300, k = 100 except
+    `n_fire` with k = 150 that fire on the right claim)."""
+    tables, z = {}, {}
+    for i, cell in enumerate(cells):
+        ids, ref, t = madeup_r6_cohort(seed + i, cell=cell)
+        tables[cell] = t
+        z[cell] = analysis.z_score(t["k"], t["n"])
+    q5 = analysis.q5_cohort(list(cells), z, ids, ref, {c: set() for c in cells})
+    r6 = analysis.r6_cohort(q5, tables, ids, ref)
+    k = np.full(17, 100)
+    k[:n_fire] = 150
+    pos = {c: {"k": k, "n": np.full(17, 300)} for c in cells}
+    r7 = analysis.r7_cohort(q5, pos, [f"Q{i:02d}" for i in range(17)])
+    return q5, r6, r7
+
+
+def real_q4_results():
+    """Real outputs of analysis.q4_decision on made-up cohorts: one that ends in D43 and one that ends in D29 (rule (a):
+    one E outlier of 50 in TEST)."""
+    ids = [f"S{i:03d}" for i in range(147)]
+    ref = np.arange(147) < 77
+    z_E = standardised(147, 1.0, seed=4401)
+    z43 = standardised(147, 1.0, seed=4402)
+    z29 = standardised(147, 1.0, seed=4403)
+    d43 = analysis.q4_decision(z_E, z43, z29, ref, 1.065, ids)
+    z_E2 = z_E.copy()
+    z_E2[100] = 50.0
+    d29 = analysis.q4_decision(z_E2, z43, z29, ref, 1.065, ids)
+    assert d43["decision"] == "D43" and d29["decision"] == "D29"
+    return {"D43": d43, "D29": d29}
+
+
+def test_pass_gate_takes_the_real_q4_decision_output():
+    q5, r6, r7 = gate_setup(["D43"])
+    lay = layout_at_step(4)
+    checked = 0
+    for word, q4 in real_q4_results().items():
+        for given in (q4, word):                  # the dict of q4_decision, or its bare word
+            gate = analysis.pass_gate(["D43"], {"D43": True}, q5, r6, r7, given, lay, lay)
+            c = gate["rows"][0]["conditions"]
+            assert c["d_row_display_only"] is (word == "D29")
+            assert gate["rows"][0]["may_touch_pass"] is False
+            checked += 1
+    print(f"PASS gate with real q4_decision outputs: {checked} cases")
+    assert checked == 4
+
+
+def test_pass_gate_refuses_an_unknown_q4_result():
+    q5, r6, r7 = gate_setup(["D43"])
+    lay = layout_at_step(4)
+    bad = ["d29", "E", "", None, 1, True, {"decision": "E"}, {}, {"rule_a": {}}]
+    for b in bad:
+        with pytest.raises(ValueError):
+            analysis.pass_gate(["D43"], {"D43": True}, q5, r6, r7, b, lay, lay)
+    with pytest.raises(ValueError):           # also when K_ref is empty
+        analysis.pass_gate([], {}, {"status": "no row"}, {"status": "no row"}, {"status": "no row"}, None, lay, lay)
+    print(f"PASS gate refusals of an unknown Q4 result: {len(bad) + 1}")
+
+
+def test_pass_gate_lists_r7_right_claim_alive():
+    lay = layout_at_step(4)
+    for n_fire, alive in ((2, True), (3, False)):
+        q5, r6, r7 = gate_setup(["D43"], n_fire=n_fire)
+        assert r7["right_claim"]["n_fire"] == n_fire
+        gate = analysis.pass_gate(["D43"], {"D43": True}, q5, r6, r7, "D43", lay, lay)
+        assert gate["rows"][0]["conditions"]["r7_ii_alive"] is alive
+        assert gate["rows"][0]["may_touch_pass"] is False
+
+
+def test_pass_gate_lists_the_layout_condition():
+    cells = ["A", "B_P", "C_P", "D43"]
+    q5, r6, r7 = gate_setup(cells)
+    hard = {c: True for c in cells}
+    ref_lay = layout_at_step(1)
+    checked = 0
+    for pooled_step, same in ((1, True), (2, False), (3, False), (4, False)):
+        gate = analysis.pass_gate(cells, hard, q5, r6, r7, "D43", ref_lay, layout_at_step(pooled_step))
+        json.dumps(gate, sort_keys=True)
+        got = {r["cell"]: r["conditions"]["ref_layout_equals_pooled"] for r in gate["rows"]}
+        assert got == {"A": "not applicable", "B_P": same, "C_P": same, "D43": "not applicable"}
+        assert all(r["may_touch_pass"] is False for r in gate["rows"])
+        checked += 1
+    print(f"PASS gate layout condition: {checked} pooled layouts against the step-1 reference layout")
+    assert checked == 4
+    with pytest.raises(ValueError):           # a layout that is not a q2_cascade result
+        analysis.pass_gate(cells, hard, q5, r6, r7, "D43", ref_lay, {"step": 1})
+
+
+def test_r5_band_refuses_m_below_2():
+    for m in (1, 0, -3, float("nan")):
+        with pytest.raises(ValueError):
+            analysis.r5_band(m)
+        with pytest.raises(ValueError):
+            analysis.r5_verdict(1.0, m)       # the stop control never reads a NaN band as "alive"
+    assert analysis.r5_band(2)[0] < analysis.r5_band(2)[1]
+
+
+def test_r5_verdict_refuses_non_finite_sd():
+    for sd in (float("nan"), float("inf"), -float("inf")):
+        with pytest.raises(ValueError):
+            analysis.r5_verdict(sd, 77)
+
+
+def test_r5_stat_refuses_bad_k():
+    n = np.array([50.0, 50.0, 50.0])
+    k_ok = np.array([30.0, 25.0, 20.0])
+    cases = 0
+    for bad_val in (float("nan"), float("inf"), -1.0, 51.0):
+        k_bad = k_ok.copy()
+        k_bad[1] = bad_val
+        with pytest.raises(ValueError):
+            analysis.r5_stat(k_bad, n, k_ok, n)
+        with pytest.raises(ValueError):
+            analysis.r5_stat(k_ok, n, k_bad, n)
+        cases += 2
+    # the bounds 0 and n are allowed
+    z_w, _ = analysis.r5_stat(np.array([0.0, 50.0, 25.0]), n, np.array([50.0, 0.0, 25.0]), n)
+    assert np.all(np.isfinite(z_w))
+    print(f"r5_stat refusals of a bad k: {cases}")
+    assert cases == 8
+
+
+def test_q5_cohort_reports_unmatched_carrier_ids():
+    ids = [f"S{i:02d}" for i in range(12)]
+    z, ref, car = crossfit_case()
+    zc = {"A": z[0], "D43": z[1]}
+    carriers = {"A": {"S01", "S08", "s01", "X99"}, "D43": {"S02", "S03"}}   # two IDs of A match no sample
+    out = analysis.q5_cohort(["A", "D43"], zc, ids, ref, carriers)
+    json.dumps(out, sort_keys=True)
+    assert out["carriers_unmatched"] == {"A": 2, "D43": 0}
+    assert out["A"] == 2                      # the unmatched IDs change nothing else
+    mat, unmatched = analysis._carrier_matrix(["A", "D43"], ids, carriers)
+    np.testing.assert_array_equal(mat, car)
+    assert unmatched == {"A": 2, "D43": 0}

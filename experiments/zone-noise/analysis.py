@@ -774,10 +774,19 @@ def calibration_earns_place(b0_count, a_count) -> bool:
 
 
 def _carrier_matrix(rows, ids, carriers_by_cell):
+    """(matrix (rows, ids), {cell: number of its carrier IDs that match no sample ID}). The count makes an ID-format
+    mismatch visible in the report (carriers not in use are counted too); it decides nothing."""
     missing = [c for c in rows if c not in carriers_by_cell]
     if missing:
         raise ValueError(f"no carrier list for K_ref cell(s) {missing} (an empty list must be given explicitly)")
-    return np.array([[i in set(carriers_by_cell[c]) for i in ids] for c in rows], dtype=bool).reshape(len(rows), len(ids))
+    id_set = set(ids)
+    mat = np.zeros((len(rows), len(ids)), dtype=bool)
+    unmatched = {}
+    for r, c in enumerate(rows):
+        cset = set(carriers_by_cell[c])
+        mat[r] = [i in cset for i in ids]
+        unmatched[c] = len(cset - id_set)
+    return mat, unmatched
 
 
 def q5_cohort(k_ref, z_by_cell, ids, ref_mask, carriers_by_cell) -> dict:
@@ -785,7 +794,8 @@ def q5_cohort(k_ref, z_by_cell, ids, ref_mask, carriers_by_cell) -> dict:
     samples in use, in the order of ids}; ref_mask: True = REF per sample; carriers_by_cell: {cell: IDs of its VCF
     carriers} for every K_ref cell. If K_ref is empty, Q5 and B0 are "no row" and not run. Returns a JSON-serialisable
     dict: per direction the constants per cell, m_fit, cut and the alarms by ID (carriers apart); A and its decision;
-    B0's cut, count and alarms; and whether calibration earns its place."""
+    B0's cut, count and alarms; whether calibration earns its place; and per K_ref cell the number of carrier IDs that
+    match no sample ID ("carriers_unmatched", report only)."""
     rows = list(k_ref)
     if not rows:
         return {"status": "no row", "Q5": "no row", "B0": "no row", "rows": []}
@@ -796,7 +806,7 @@ def q5_cohort(k_ref, z_by_cell, ids, ref_mask, carriers_by_cell) -> dict:
     z = np.array([np.asarray(z_by_cell[c], dtype=float) for c in rows])
     if z.shape != (len(rows), len(ids)) or ref.shape != (len(ids),):
         raise ValueError(f"q5_cohort: z {z.shape}, ref_mask {ref.shape} for {len(rows)} rows and {len(ids)} IDs")
-    car = _carrier_matrix(rows, ids, carriers_by_cell)
+    car, unmatched = _carrier_matrix(rows, ids, carriers_by_cell)
     cf = crossfit(z, ref, car)
     b0 = b0_alarms(z, car)
     in_a = cf["in_A"]
@@ -815,6 +825,7 @@ def q5_cohort(k_ref, z_by_cell, ids, ref_mask, carriers_by_cell) -> dict:
     return {
         "status": "run", "rows": rows, "k": len(rows), "m": len(ids), "m_in_A": int(in_a.sum()),
         "directions": directions, "A": a_count, "carrier_alarm_count": int(cf["carrier_alarms"]),
+        "carriers_unmatched": unmatched,
         "decision": q5_decision(a_count),
         "B0": {"cut": b0["cut"], "count": int(b0["count"]), "alarms": [ids[i] for i in np.flatnonzero(b0["alarm"])]},
         "calibration_earns_place": calibration_earns_place(int(b0["count"]), a_count),
@@ -864,16 +875,22 @@ R5_TAIL = 0.001
 
 def r5_stat(k_a, n_a, k_b, n_b):
     """(z_w, SD): z_w = (k_a/n_a - k_b/n_b)/sqrt(0.25*(1/n_a + 1/n_b)) per sample, SD (ddof 1) of z_w over the samples
-    (last axis). Raises ValueError if any n_a or n_b <= 0."""
+    (last axis). Raises ValueError if any n_a or n_b <= 0, or any k is not finite or outside [0, n]."""
     k_a, n_a, k_b, n_b = (np.asarray(x, dtype=float) for x in (k_a, n_a, k_b, n_b))
     if not (np.all(n_a > 0) and np.all(n_b > 0)):
         raise ValueError("r5_stat: a half of a sample with n <= 0 (or NaN) has no z_w")
+    _require_finite("r5_stat", k_a=k_a, k_b=k_b)
+    if not (np.all((k_a >= 0) & (k_a <= n_a)) and np.all((k_b >= 0) & (k_b <= n_b))):
+        raise ValueError("r5_stat: a half of a sample with k outside [0, n]")
     z_w = (k_a / n_a - k_b / n_b) / np.sqrt(0.25 * (1.0 / n_a + 1.0 / n_b))
     return z_w, spread(z_w)
 
 
 def r5_band(m):
-    """(lo_m, hi_m) = (sqrt(chi2_(0.001,m-1)/(m-1)), sqrt(chi2_(0.999,m-1)/(m-1)))."""
+    """(lo_m, hi_m) = (sqrt(chi2_(0.001,m-1)/(m-1)), sqrt(chi2_(0.999,m-1)/(m-1))). Raises ValueError if m < 2 (the
+    band would be NaN and a stop control would pass silently)."""
+    if not m >= 2:
+        raise ValueError(f"r5_band: m = {m!r}, needs m >= 2")
     return (float(np.sqrt(_st.chi2.ppf(R5_TAIL, m - 1) / (m - 1))),
             float(np.sqrt(_st.chi2.ppf(1.0 - R5_TAIL, m - 1) / (m - 1))))
 
@@ -1109,11 +1126,35 @@ def r10_leave_out(z, carrier, ids=None) -> dict:
 
 # ---------------------------------------------------------------- the PASS gate (section 2 Q5, with U2)
 
-def pass_gate(k_ref, final_hard, q5, r6, r7, q4_decision) -> dict:
+MIDDLE_ROWS = ("B_P", "C_P", "B_T", "C_T", "BC")
+LAYOUT_KEYS = ("step", "zones", "middle", "border")   # the layout part of a q2_cascade result (hard_rows is not layout)
+NOT_APPLICABLE = "not applicable"
+
+
+def _q4_word(q4_result):
+    """The Q4 decision ("D43" or "D29") from the dict returned by q4_decision, or from that bare word."""
+    word = q4_result.get("decision") if isinstance(q4_result, dict) else q4_result
+    if not (isinstance(word, str) and word in ("D43", "D29")):
+        raise ValueError(f"pass_gate: Q4 result {q4_result!r} is neither a q4_decision result nor 'D43' / 'D29'")
+    return word
+
+
+def _layout_key(layout, name):
+    if not (isinstance(layout, dict) and all(k in layout for k in LAYOUT_KEYS)):
+        raise ValueError(f"pass_gate: {name} {layout!r} is not a q2_cascade layout (needs {list(LAYOUT_KEYS)})")
+    return tuple(tuple(v) if isinstance(v, list) else v for v in (layout[k] for k in LAYOUT_KEYS))
+
+
+def pass_gate(k_ref, final_hard, q5, r6, r7, q4_result, ref_layout, pooled_layout) -> dict:
     """Per K_ref row, each condition of the gate of Q5: in K_ref, hard in the final verdict, A <= 4, R6 band alive in
-    both directions, R7 (i) band alive, the R7 label, the three R6 label readings, D row display-only if Q4 ended in
-    D29. may_touch_pass is False for every row (U2: the R6 label is report only; the owner fixes the reading); this
-    record has no path that returns True. K_ref empty: "no row"."""
+    both directions, R7 (i) band alive, R7 (ii) alive (at most 2 of the positives fire), the R7 label, the three R6
+    label readings, D row display-only if Q4 ended in D29, and for a middle row (B_P, C_P, B_T, C_T, BC) whether the
+    reference-half layout equals the pooled one (A and D43: "not applicable"). q4_result: the dict returned by
+    q4_decision (or its word "D43" / "D29"); ref_layout, pooled_layout: q2_cascade results (k_ref_rows(...)["layout"]
+    and the pooled cascade). may_touch_pass is False for every row (U2: the R6 label is report only; the owner fixes
+    the reading); this record has no path that returns True. K_ref empty: "no row"."""
+    q4_word = _q4_word(q4_result)
+    same_layout = _layout_key(ref_layout, "ref_layout") == _layout_key(pooled_layout, "pooled_layout")
     rows = []
     for cell in k_ref:
         r6row = r6["rows"][cell]
@@ -1125,8 +1166,10 @@ def pass_gate(k_ref, final_hard, q5, r6, r7, q4_decision) -> dict:
             "r6_band_alive_direction_1": bool(r6row["directions"]["1"]["alive"]),
             "r6_band_alive_direction_2": bool(r6row["directions"]["2"]["alive"]),
             "r7_i_band_alive": bool(r7row["alive"]),
+            "r7_ii_alive": bool(r7["right_claim"]["alive"]),
             "r7_label_cannot_see_deletion": bool(r7row["label_cannot_see_deletion"]),
-            "d_row_display_only": cell == "D43" and q4_decision == "D29",
+            "d_row_display_only": cell == "D43" and q4_word == "D29",
+            "ref_layout_equals_pooled": same_layout if cell in MIDDLE_ROWS else NOT_APPLICABLE,
         }
         for key in ("direction_1", "direction_2", "pooled"):
             cond[f"r6_label_{key}_below_0_9"] = bool(r6row["label"][key]["below_0_9"])
