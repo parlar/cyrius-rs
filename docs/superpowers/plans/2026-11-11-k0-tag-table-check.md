@@ -44,14 +44,14 @@ A program `cyrius-rs/examples/k0_tag_table.rs` calls the real `get_cnvtag` and r
 real table through `cnvtag_lookup_table()` and `CNV_ACCEPTED`.
 
 **Arm E (zone values given directly).** For every `total_cn` in 0..=10 and every choice of
-the four zones from {none, 0, 1, …, 8}: build 117 per-site calls where each zone's sites
+the four zones from {none, 0, 1, …, 10}: build 117 per-site calls where each zone's sites
 all hold that zone's value (or are all empty for "none"), with `spacer_cn = None` and the
-exon 9 call `None`. Each zone has 10 choices, so that is 11 × 10⁴ = 110,000 calls. Record
+exon 9 call `None`. Each zone has 12 choices, so that is 11 × 12⁴ = 228,096 calls. Record
 `(total_cn, returned zone values, returned tag)`.
 
 **Arm S (spacer path).** For every `total_cn` in 0..=10, `spacer_cn` in 0..=10, exon 9 call
-in {none, 0..=8}, and the three other zones from {none, 0..=8}, with the exon 9 sites
-empty: record the same triple. This arm exists to test my reading that the tag depends
+in {none, 0..=8}, and the three other zones from {none, 0..=10}, with the exon 9 sites
+empty (11 × 11 × 10 × 12³ = 2,090,880 calls): record the same triple. This arm exists to test my reading that the tag depends
 only on `total_cn` and the returned zone values: every triple of arm S must also occur in
 arm E.
 
@@ -113,6 +113,15 @@ empty (the fall-through at `cnv_hybrid.rs:206-212` does not look at exon 9).
 
 Knowing these reports, the thresholds of C1 were not chosen to move the predicted
 outcome across a line: 4 sits in the middle of the 1-6 band.
+
+## Amendment 1 (2026-11-11, before any code was written or run)
+
+The first version of this record let arm E's zones run over {none, 0..=8}. In arm S the
+exon 9 value is `total − spacer`, which reaches 10. Arm S would then return vectors that
+arm E never tries, and C0 would report them as missing for a reason that has nothing to
+do with my reading of the code. Arm E and arm S now both use {none, 0..=10} for the zones.
+This only widens what is enumerated. No check and no decision rule changes; C5 keeps its
+own stated range (`total_cn` ≤ 8, zone values ≤ 6).
 
 ## Scope
 
