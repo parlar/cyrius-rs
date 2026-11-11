@@ -1,0 +1,185 @@
+# Where do the genes really switch? A truth table from assembled haplotypes — Gate Record
+
+> A **gate record**, not an implementation plan. It locks how the table is built, how it is
+> checked and what makes it usable, **before** it is built. Commit order: this file (`plan:`)
+> → the script (`code:`) → the outcome (`result:`). No read data (BAM) is opened. Nothing in
+> `src/` changes.
+
+**Why.** The owner decided (2026-11-11): keep the four zones for the decision; when a zone
+does not fit, *describe* where the switch between CYP2D6-type and CYP2D7-type sequence sits,
+using a step-finder; test that on samples with known shapes. A test needs to know where the
+switch really is. Assembled haplotypes can say that. Today's labels
+(`hprc_expected.json`) give only a gene count and an exon-9 count, and no script that made
+them survives.
+
+**Principle.** A table is truth only if its source can be rebuilt by a written command, its
+reader gives the known answer on the known sequence, and it agrees with an independent copy
+where one exists.
+
+**Out of bounds.** Nothing from this table may be used to change the zone-noise plan
+(`exp/zone-noise`) or to re-read its results.
+
+---
+
+## Facts this record rests on
+
+| Fact | How I know |
+|---|---|
+| 117 sites in `cyrius-rs/data/CYP2D6_SNP_38.txt` (sha256 `f46a83811da37e7b…`), columns: chr, CYP2D6 position, CYP2D6 base, CYP2D7 position, CYP2D7 base, annotation. | Read; counted with a script: `sites 117`. |
+| At all 115 single-base sites GRCh38 has the file's CYP2D6 base at the CYP2D6 position and the file's CYP2D7 base at the CYP2D7 position. Sites 7 and 8 are strings of 16 and 10 bases, anchored at their leftmost base on the forward strand; GRCh38 matches there too (site 7 lists two CYP2D6 strings; GRCh38 has the second). | Measured: `samtools faidx` per site against `GCA_000001405.15_GRCh38_no_alt_analysis_set.fasta`: `115 ; 115 ; mismatches: []`, both multi-base sites `match True`. |
+| CYP2D7 position minus CYP2D6 position is 12,152 for sites 0-3 and 13,657-13,713 for sites 4-116. So the 1.5 kb spacer sits between site 3 and site 4. | Measured, same script. |
+| `representation/hprc_vcf/hprc_r2_cyp2d.vcf.gz` (sha256 `7bd19b9b469bc0c9…`, the same hash `exp-H8/PLAN.md` gives): HPRC release 2 Minigraph-Cactus GRCh38 vcfwave VCF, 930 records, chr22:42115069-42154936, 232 samples, phased. | Measured: `bcftools view -H` count; header read. |
+| `representation/hprc_vcf/panel_haps.fa` (sha256 `f08a7675e67cf191…`): 464 sequences, `<sample>#1` and `#2` for 232 samples, lengths 24,997 to 81,119. No script that made it was found. | Measured: `.fai`; searched for writers. |
+| `HG00097#1` in that file is byte-identical to `samtools faidx GRCh38 chr22:42115000-42155000 \| bcftools consensus -s HG00097 -H 1 <vcf>` (bcftools 1.9). Two other windows tried do not match. | Measured: `identical: YES`, length 39,978. One haplotype only. |
+| `representation/asm/loci.fa` (sha256 `421505369647e936…`) holds four sequences cut from real assemblies: `NA18565#1` (129,953 bp), `NA18565#2` (143,649), `HG00423#1` (143,666), `HG00423#2` (129,967). An earlier alignment file there shows gene hits on the forward strand. In the panel the same four are 39,991 / 53,687 / 53,703 / 40,006 bp. | Measured: `.fai` of both files; read `asm/gene_hits.paf`. How the four were cut out is not recorded. |
+| Benchmark samples with a panel entry: HG03225, NA18565, NA18959; also HG00423 and HG002. | Measured: `grep` on the `.fai`. |
+| minimap2 2.30, bcftools 1.9, samtools 1.23 are installed. | Measured: `--version`. |
+
+## What is built
+
+**B1. Haplotype sequences.** For every sample S of the VCF and h in {1, 2}:
+`samtools faidx GRCh38 chr22:42115000-42155000 | bcftools consensus -s S -H h <vcf>`, with
+the messages of `bcftools consensus` kept. Also, per haplotype, the number of records in the
+window whose allele for that haplotype is missing (`.`).
+
+**B2. Two probes** cut from GRCh38: `Q6` = chr22:42125700-42132300 (covers the CYP2D6
+positions of sites 3-116) and `Q7` = chr22:42137850-42146000 (covers their CYP2D7
+positions). Sites 0-2 are left out: the caller does not read them.
+
+**B3. Copies.** `minimap2 -x asm20 -c --cs -N 50 -p 0.1` with the two probes as query and
+one haplotype as target. Hits shorter than 1,000 aligned bases are dropped. A reverse-strand
+hit of 1,000 bases or more marks the haplotype "odd". The anchor of a hit is the target
+coordinate where CYP2D6 position 42128000 would fall (`Q6`: probe offset 2,300; `Q7`:
+offset 3,842), taken as target start + (offset − query start). Hits whose anchors lie
+within 3,000 bases of each other are one **copy**.
+
+**B4. State per site and copy.** For each hit that covers the site's probe offset, the
+haplotype's base is read off the `cs` string. Single-base site: `6` if it is the file's
+CYP2D6 base, `7` if the CYP2D7 base, `x` otherwise or if the base is deleted. Sites 7 and 8:
+the haplotype's string over the probe interval is compared with the file's strings; any
+insertion or deletion inside the interval gives `x`. If all covering hits agree, that is the
+state; if they disagree, `c`; if no hit covers the site, `-`. The result is a string of 114
+characters (sites 3-116) per copy.
+
+**B5. Tail.** A copy has a **7-tail** (spacer present) if one `Q7` hit covers both site 3
+and site 4 with no insertion or deletion longer than 500 bases between them, a **6-tail** if
+one `Q6` hit does. Neither: "unknown". Both: "conflict".
+
+**B6. Runs.** Only `6` and `7` count ("determined"). A **patch** is a run of at most 2
+determined sites of one state with the other state on both sides, or at an end of the
+string. With patches read as their surroundings, the number of **switches** is runs minus
+1. A copy is `D6` (no switch, all 6), `D7` (no switch, all 7), `hybrid` (one switch; "7>6"
+means CYP2D7-type at the exon 9 end and CYP2D6-type at the exon 1 end, "6>7" the reverse),
+`tract` (two switches, the middle run being the other state) or `complex` (anything else).
+A switch is written as the pair (last determined site of one run, first of the next).
+The cut-off 2 keeps the exon 9 conversion (sites 7-8 only) a patch and makes a true hybrid
+(sites 3-8, six sites) a switch.
+
+**B7. Per sample.** At each site: CYP2D6-type copies (`6`), determined copies (`6` or `7`),
+undetermined copies. Per zone of today's layout (3-8, 9-39, 40-73, 74-116): the smallest and
+largest CYP2D6-type count over its sites. The list of switches, tracts and patches.
+
+A sample is **excluded** from the table if either haplotype has a missing allele in the
+window, a record skipped by `bcftools consensus`, an "odd" mark, or more than 5 sites with
+state `c`.
+
+## Checks and decision rules (locked)
+
+**T0, the source can be rebuilt.** Every one of the 464 sequences of `panel_haps.fa` is
+byte-identical to the B1 output. If not all are: the B1 output is used, the panel file is
+not, and the number that differ is reported. Reported too: haplotypes with a missing
+allele, with skipped records, samples excluded. **If more than 21 of the 210 samples that
+have a BAM in `exp-H8/runs` are excluded (10 %), stop: this source is not good enough and
+truth must come from the assemblies themselves.**
+
+**T1, the reader gives the known answer.** The GRCh38 window itself is typed as a
+haplotype. Required, exactly: two copies; one is `6` at all 114 sites with a 6-tail; the
+other is `7` at all 114 sites with a 7-tail; no `c`, `x` or `-`; and for every site the
+target coordinate read through the alignment equals the file's CYP2D6 position (first copy)
+and CYP2D7 position (second copy). Any miss: stop, the reader is wrong.
+
+**T2, agreement with real assemblies.** The four sequences of `asm/loci.fa` are typed
+directly, and the four panel haplotypes of the same names are typed. Required: for each of
+NA18565 and HG00423, the two haplotypes agree as a set (same number of copies, same tails,
+the same 114-character string for every copy, in order along the haplotype). **Any
+difference: stop; the VCF route does not reproduce the assembly, and the table is not
+truth.** The differences are reported. Four haplotypes is a small check; it is the only
+independent copy on disk.
+
+**T3, agreement with the old labels where they can speak.** For the 148 samples that are
+plain by label (`d6_genes` 2, `d7ex9_units` 0, both haplotypes "ref-like"): the share of
+their non-excluded haplotypes typed as exactly two copies: one 6-tail copy that is mostly
+`6` at sites 9-116 and one 7-tail copy that is mostly `7`, the CYP2D6-type copy at the lower
+coordinate. **Required: at least 99 %.
+Below: stop; either the reader or the labels are wrong.** Tracts, patches and hybrids found
+on these haplotypes do not count against the rule; they are listed (the labels cannot see
+them). For all labelled samples, `d6_genes` against the number of copies that are mostly
+`6` at sites 9-116 is shown as a table, without a rule (the labels' counting rule is
+unknown).
+
+**T4, known samples (reported; one gross-error rule).** HG03225 (`*5/*56` by GeT-RM): one
+haplotype must have no copy that is mostly `6`. If not: stop. NA18959 (`*2/*36+*10`),
+NA18565 (`*10/*36x2`), HG002 (`*2/*4`) and HG00423 (`*10/*10x2` by GeT-RM, called
+`*10/*36+*10` by this caller) are reported as found. They decide nothing. For HG00423 this
+follows the owner's standing rule.
+
+**T5, is there enough to test a step-finder?** Among non-excluded samples with a BAM in
+`exp-H8/runs`: the number with at least one switch (classes `hybrid`, `tract`, `complex`),
+counted by the pair of sites the switch lies between. **A step-finder test on real samples
+is possible only if at least 10 samples carry a switch and the switches fall in at least 2
+different gaps between sites. Otherwise the answer is: describe a misfit by its zone, and
+test a step-finder on planted cases only.**
+
+**Trivial baseline.** The old labels. Reported: how many samples carry something the labels
+cannot express (a switch away from exon 9, a tract, a patch).
+
+## The checks must be able to fail
+
+Run by the script, each with its line in the result:
+
+- **Swap.** The two base columns of the site table swapped: T1 must fail.
+- **Shift.** Each site given the next site's positions: T1's coordinate test must fail.
+- **Planted.** Three made-up haplotypes built from the GRCh38 window, with expected output
+  written here: (i) CYP2D7 bases written into the CYP2D6 copy at sites 20-40 → that copy is
+  `tract`, switches (19,20) and (40,41), no patch; (ii) CYP2D7 bases at sites 3-8 → `hybrid`
+  "7>6", switch (8,9); (iii) CYP2D7 base at site 5 only → `D6` with one patch at site 5.
+  Any other output: stop.
+
+## What ends what
+
+- T1 or a planted case fails: the reader is wrong; nothing else is reported.
+- T0 (more than 10 % excluded) or T2 fails: no truth table from this source.
+- T3 fails: no truth table until the disagreement is explained.
+- T5 not met: no real-sample test of a step-finder; the description stays "the zone".
+
+## What this cannot say
+
+- Whether an assembly is right. A collapsed or mis-joined assembly gives a wrong row; only
+  T2's four haplotypes are checked against a second copy, and those are also assemblies.
+- Anything about a switch inside a stretch where the two genes are the same: the table
+  gives the pair of sites it lies between, never a base position.
+- Sites 0-2, and anything outside chr22:42115000-42155000.
+- Star alleles. Only the CYP2D6-type or CYP2D7-type state at the 117 sites is read.
+- How reads behave. No BAM is opened.
+
+## What I expect, written before running
+
+PREDICTED (not run):
+
+- T0: all 464 identical; a few haplotypes with missing alleles (CHM13 among them); under 10 %
+  of samples excluded. I have seen one haplotype rebuild; the rest is a guess.
+- T1 and the three planted cases pass; both mutants fail.
+- T2: this is the one I am least sure of. vcfwave breaks large alleles into pieces, and both
+  samples carry an extra copy. I put 60 % on full agreement.
+- T3: at least 99 %.
+- T5: the 33 samples with an exon-9 unit by label will mostly show a switch between sites 8
+  and 9, or only a patch at sites 7-8. Switches elsewhere: fewer than 10 samples. So I expect
+  the "at least 2 different gaps" clause to be the one that decides, and I do not know which
+  way.
+- HG00423: not predicted.
+
+## Scope
+
+Output goes to `~/cyrius-research/structure-review/switch-truth/`. The script is
+`experiments/switch-truth/switch_truth.py`. The step-finder test itself, and any use of
+reads, is a later record.
