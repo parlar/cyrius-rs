@@ -1,0 +1,34 @@
+== R5 band and lower tripwire, 0.1 % per tail
+m=77: lo_m 0.757 hi_m 1.256 ; tripwire factor sqrt((m-1)/chi2_(0.001,m-1)) 1.322 (tripwire fires if s*factor < 1.0, i.e. s < 0.757)
+m=70: lo_m 0.745 hi_m 1.269 ; tripwire factor sqrt((m-1)/chi2_(0.001,m-1)) 1.342 (tripwire fires if s*factor < 1.0, i.e. s < 0.745)
+m=147: lo_m 0.823 hi_m 1.184 ; tripwire factor sqrt((m-1)/chi2_(0.001,m-1)) 1.215 (tripwire fires if s*factor < 1.0, i.e. s < 0.823)
+chi-square bound factors at 0.025 (U and L): m=147 1.129 0.897
+former edge: P(SD < 0.90 | true s = 1) per cell: {77: 0.115, 70: 0.128, 147: 0.045} ; P(SD > 1.13): {77: 0.052, 70: 0.06, 147: 0.013}
+stop probability for a healthy run (true s = 1): any of 9 cells, one statistic, one stage: 0.009 ; both lower-edge statistics (tripwire + R5), 3 stages = 54 checks: 0.0526
+== Q5 cut c_k, 1 % per sample, Sidak over k rows
+m_fit=77: k=1..4: [np.float64(2.792), np.float64(3.077), np.float64(3.24), np.float64(3.354)]
+m_fit=70: k=1..4: [np.float64(2.815), np.float64(3.107), np.float64(3.274), np.float64(3.391)]
+m_fit=61: k=1..4: [np.float64(2.854), np.float64(3.157), np.float64(3.331), np.float64(3.453)]
+m_fit=63: k=1..4: [np.float64(2.844), np.float64(3.144), np.float64(3.317), np.float64(3.437)]
+normal Sidak cuts k=1..4: [np.float64(2.576), np.float64(2.806), np.float64(2.934), np.float64(3.022)]
+== Q4 rule (a) cut c_E = t_{0.3675(m_ref-1)}(1-0.025/147)*sqrt(1+1.57/m_ref)
+m_ref=77: df 27.930  c_E 4.1215
+== R6 / R7 band level, per check 1-0.95^(1/c), c = 3 * rows
+rows 1: c 3  level 0.01695  per tail 0.00848
+rows 2: c 6  level 0.00851  per tail 0.00426
+rows 3: c 9  level 0.00568  per tail 0.00284
+rows 4: c 12  level 0.00427  per tail 0.00213
+== M4: per-check pass probability for a correct estimator (per-seed 0.9545 for s within 2 SE and for b within 2 SE)
+>= 17 of 20: one check 0.9884; all 12 checks 0.8698
+>= 15 of 20: one check 0.9998; all 12 checks 0.9976
+== counts
+P(>=3 of 17) at 1 %: 0.000612
+zero-alarm bound 1-0.05^(1/n): n=70 0.0419 n=77 0.0382 n=147 0.0202 ; n for 1 %: 298.07
+rho median 0.8811 T4 1.0653 fewer fragments 0.1189
+== R3 rule: healthy false-stop probability. Per cell, sample ratio ~ Bin(n_gb, r)/n_gb; stop if a sample is below median - 5*sqrt(r(1-r)/n_gb)
+normal one-sided tail at 5 SD: 2.866515718791933e-07
+true r 0.88: worst per-sample-per-cell P(below r-5SD) 7.78e-06; over 9 cells x 147 samples <= 0.0102
+true r 0.92: worst per-sample-per-cell P(below r-5SD) 6.70e-06; over 9 cells x 147 samples <= 0.0088
+true r 0.96: worst per-sample-per-cell P(below r-5SD) 1.77e-05; over 9 cells x 147 samples <= 0.0231
+true r 1.0: worst per-sample-per-cell P(below r-5SD) 0.00e+00; over 9 cells x 147 samples <= 0.0000
+== cost: 1.5+17+1.5+3+2+3 = 28.0

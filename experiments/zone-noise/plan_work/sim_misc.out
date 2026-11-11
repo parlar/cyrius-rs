@@ -1,0 +1,24 @@
+== B0 trigger OC (B0 alarms minus cross-fit alarms, same ~147 samples, k=4 rows, 77/70 split)
+R 1.0: mean B0 1.47 cal 0.35  P(d>=2) 0.303  P(d>=3) 0.109  P(d>=4) 0.031
+R 1.1: mean B0 3.52 cal 0.73  P(d>=2) 0.765  P(d>=3) 0.534  P(d>=4) 0.307
+R 1.2: mean B0 6.80 cal 1.05  P(d>=2) 0.979  P(d>=3) 0.924  P(d>=4) 0.820
+R 1.3: mean B0 11.48 cal 1.27  P(d>=2) 1.000  P(d>=3) 0.999  P(d>=4) 0.992
+R 1.4: mean B0 17.34 cal 1.37  P(d>=2) 1.000  P(d>=3) 1.000  P(d>=4) 1.000
+== mutants of the cut (single direction, 77 fit/70 test, k=4, R=1.3 and 1.5)
+1.3 correct 0.879 | normal cut w/ robust s 2.094 | 1% per row (k=1 cut) 3.716 | no floor 1.005
+1.5 correct 0.971 | normal cut w/ robust s 2.243 | 1% per row (k=1 cut) 3.869 | no floor 0.994
+== test side spread x1.18 single direction, correct cut
+3.246
+== offset b=0.4: constant shift in test of 0.4 SD (z units)
+1.272
+== Q4: block variance multiple v -> P(lower jackknife bound of s43/s29 > T4), m=147, w=n29/n43=0.88, T4=1/sqrt(.88)
+ v=1: P(D29 by ratio rule) 0.000   mean ratio 1.001
+ v=2: P(D29 by ratio rule) 0.032   mean ratio 1.058
+ v=4: P(D29 by ratio rule) 0.570   mean ratio 1.167
+ v=6: P(D29 by ratio rule) 0.920   mean ratio 1.267
+ v=9: P(D29 by ratio rule) 0.997   mean ratio 1.402
+== Q4 carrier rule: one carrier with f-shift 0.25 (z shift 0.5*sqrt(nE)), nE=100 -> z' shift/s*; cut 3.57
+ s* 1.0 power 0.924
+ s* 1.2 power 0.725
+ s* 1.4 power 0.501
+ family-wise false veto under null (147 samples, cut 3.57): 0.0511

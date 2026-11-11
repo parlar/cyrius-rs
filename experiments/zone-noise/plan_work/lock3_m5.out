@@ -1,0 +1,42 @@
+== (a) n table REF-77  x ratio: P(hard), 100000 made-up cohorts per point, full Q2 rule
+   band | ratio 0.88 0.90 0.95 1.00 | inside the band at all four
+   C_P  s=1.00 >= 0.97 | 1.0000  1.0000  1.0000  1.0000 | yes
+   C_P  s=1.70 <= 0.03 | 0.0001  0.0001  0.0005  0.0018 | yes
+   B_P  s=0.85 >= 0.6 | 0.6348  0.7165  0.8652  0.9474 | yes
+   B_P  s=1.00 <= 0.2 | 0.0106  0.0170  0.0509  0.1208 | yes
+   A    s=0.90 >= 0.8 | 0.8944  0.9292  0.9776  0.9940 | yes
+   A    s=1.20 <= 0.05 | 0.0002  0.0005  0.0029  0.0096 | yes
+   BC   s=1.50 >= 0.85 | 0.8773  0.9142  0.9686  0.9905 | yes
+   BC   s=1.90 <= 0.12 | 0.0032  0.0054  0.0171  0.0439 | yes
+   D43  s=1.20 >= 0.9 | 0.9263  0.9526  0.9855  0.9962 | yes
+   D43  s=1.60 <= 0.05 | 0.0006  0.0009  0.0042  0.0126 | yes
+   D29  s=1.00 in (0.4, 0.92) (3 samples +4 SD) | 0.5150  0.5816  0.7304  0.8386 | yes
+   (b) REF-77 , 2000 cohorts per setting: P(all 11 bands pass) at ratio 0.88 0.90 0.95 1.00 = 0.9993  1.0000  1.0000  1.0000 ; all four runs together 0.9993
+   (b) REF-77 ,  200 cohorts per setting: P(all 11 bands pass) at ratio 0.88 0.90 0.95 1.00 = 0.7240  0.9983  1.0000  0.9992 ; all four runs together 0.7222
+== (a) n table ALL-147 x ratio: P(hard), 100000 made-up cohorts per point, full Q2 rule
+   band | ratio 0.88 0.90 0.95 1.00 | inside the band at all four
+   C_P  s=1.00 >= 0.97 | 1.0000  1.0000  1.0000  1.0000 | yes
+   C_P  s=1.70 <= 0.03 | 0.0001  0.0002  0.0006  0.0021 | yes
+   B_P  s=0.85 >= 0.6 | 0.6138  0.6977  0.8531  0.9421 | yes
+   B_P  s=1.00 <= 0.2 | 0.0090  0.0159  0.0485  0.1130 | yes
+   A    s=0.90 >= 0.8 | 0.8628  0.9030  0.9678  0.9910 | yes
+   A    s=1.20 <= 0.05 | 0.0001  0.0003  0.0016  0.0062 | yes
+   BC   s=1.50 >= 0.85 | 0.8789  0.9178  0.9706  0.9911 | yes
+   BC   s=1.90 <= 0.12 | 0.0033  0.0059  0.0179  0.0468 | yes
+   D43  s=1.20 >= 0.9 | 0.9224  0.9495  0.9843  0.9958 | yes
+   D43  s=1.60 <= 0.05 | 0.0006  0.0011  0.0040  0.0126 | yes
+   D29  s=1.00 in (0.4, 0.92) (3 samples +4 SD) | 0.5175  0.5846  0.7312  0.8413 | yes
+   (b) ALL-147, 2000 cohorts per setting: P(all 11 bands pass) at ratio 0.88 0.90 0.95 1.00 = 0.9007  1.0000  1.0000  1.0000 ; all four runs together 0.9007
+   (b) ALL-147,  200 cohorts per setting: P(all 11 bands pass) at ratio 0.88 0.90 0.95 1.00 = 0.5580  0.9969  1.0000  0.9995 ; all four runs together 0.5560
+== (c) dead-band table, last column (n = ALL-147 x 0.98, m = 147), 40,000 made-up cohorts per point
+   cell | U_max | printed s = U_max/0.897 | P(refuted) there, L = min(chi-square, jackknife) | s where P(refuted) first reaches 0.50 (grid 0.01) | difference
+   A    | 1.179 | 1.31 (U_max/0.8973 = 1.313) | 0.410 | 1.33 | +0.02
+   B_T  | 1.237 | 1.38 (U_max/0.8973 = 1.379) | 0.437 | 1.40 | +0.02
+   C_T  | 1.551 | 1.73 (U_max/0.8973 = 1.728) | 0.438 | 1.75 | +0.02
+   B_P  | 1.068 | 1.19 (U_max/0.8973 = 1.190) | 0.426 | 1.21 | +0.02
+   C_P  | 1.622 | 1.81 (U_max/0.8973 = 1.808) | 0.440 | 1.83 | +0.02
+   BC   | 1.947 | 2.17 (U_max/0.8973 = 2.170) | 0.427 | 2.20 | +0.03
+   D43  | 1.587 | 1.77 (U_max/0.8973 = 1.769) | 0.437 | 1.79 | +0.02
+   D29  | 1.485 | 1.66 (U_max/0.8973 = 1.655) | 0.450 | 1.68 | +0.02
+== (d) P(hard) at true s = 1.2, U part only (as pw/sim_hard2.py), n = ALL-147 x 0.98, 40,000 made-up cohorts
+   C_P 0.9977  BC 1.0000  D43 0.9936  D29 0.8913

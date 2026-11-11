@@ -1,0 +1,33 @@
+== part 1: m = samples that are non-carriers of every K_ref cell (of 147), and P(A >= 5) at a true rate of 4 %
+   K_ref {D43}: m = 142 ; P(A >= 5 | 4 %) = 0.675
+   K_ref {A}: m = 125 ; P(A >= 5 | 4 %) = 0.563
+   K_ref {B_T, C_T}: m = 123 ; P(A >= 5 | 4 %) = 0.549
+   K_ref {B_P, C_P}: m = 123 ; P(A >= 5 | 4 %) = 0.549
+   K_ref {BC}: m = 123 ; P(A >= 5 | 4 %) = 0.549
+   K_ref {A, D43}: m = 122 ; P(A >= 5 | 4 %) = 0.541
+   K_ref {A, B_T, C_T}: m = 122 ; P(A >= 5 | 4 %) = 0.541
+   K_ref {A, B_P, C_P}: m = 122 ; P(A >= 5 | 4 %) = 0.541
+   K_ref {A, BC}: m = 122 ; P(A >= 5 | 4 %) = 0.541
+   K_ref {B_T, C_T, D43}: m = 120 ; P(A >= 5 | 4 %) = 0.527
+   K_ref {B_P, C_P, D43}: m = 120 ; P(A >= 5 | 4 %) = 0.527
+   K_ref {BC, D43}: m = 120 ; P(A >= 5 | 4 %) = 0.527
+   K_ref {A, B_T, C_T, D43}: m = 119 ; P(A >= 5 | 4 %) = 0.519
+   K_ref {A, B_P, C_P, D43}: m = 119 ; P(A >= 5 | 4 %) = 0.519
+   K_ref {A, BC, D43}: m = 119 ; P(A >= 5 | 4 %) = 0.519
+   no cell left out (no carrier removed): m = 147 ; P = 0.704
+   range over the 15 possible K_ref: m 119-142 ; P 0.519-0.675 ; with a middle row in K_ref: m 119-123
+== part 2: R6 label 'cannot see a deletion' by reading, correct pipeline, 6000 made-up cohorts per (cell, s), non-carrier fits
+   cell s | labelled: dir1 (TEST plants) | dir2 (REF plants) | pooled (one mean per row) | either direction | both directions || dir1 and dir2 disagree
+   C_P  1.0 | 0.031 | 0.031 | 0.017 | 0.061 | 0.001 || 0.061
+   C_P  1.2 | 0.347 | 0.372 | 0.403 | 0.587 | 0.133 || 0.454
+   C_P  1.4 | 0.784 | 0.804 | 0.913 | 0.962 | 0.627 || 0.335
+   D43  1.0 | 0.025 | 0.037 | 0.013 | 0.061 | 0.001 || 0.060
+   D43  1.2 | 0.361 | 0.395 | 0.422 | 0.613 | 0.143 || 0.469
+   D43  1.4 | 0.811 | 0.824 | 0.935 | 0.968 | 0.667 || 0.301
+   BC   1.0 | 0.000 | 0.001 | 0.000 | 0.001 | 0.000 || 0.001
+   BC   1.2 | 0.025 | 0.025 | 0.011 | 0.050 | 0.001 || 0.049
+   BC   1.4 | 0.262 | 0.277 | 0.278 | 0.468 | 0.072 || 0.396
+== part 3: kept fraction of the E1 hash on 5,000 made-up names, distance from q in binomial SD (limit of M7: 4)
+   sequential r0 .. r4999                : q 0.50: +14.4 SD  q 0.73: +20.7 SD  q 0.90: +0.0 SD
+   sequential read_000000 .. read_004999 : q 0.50: -25.5 SD  q 0.73: -36.6 SD  q 0.90: -14.1 SD
+   300 lists of 5,000 names of 16 random hexadecimal characters: largest |z| over 900 (list, q) pairs 3.85 SD ; SD of z 1.07

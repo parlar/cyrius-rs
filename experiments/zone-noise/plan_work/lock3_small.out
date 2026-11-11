@@ -1,0 +1,10 @@
+== (1) Q2 top-3 share of sum (z-b)^2, normal z, m = 147, 100,000 replicates
+   99th percentile 0.2073 ; median 0.1380
+== (2) Q4 rule (b): one-sided 95 % factor norm.ppf(0.95) = 1.6449 (two-sided 95 %: norm.ppf(0.975) = 1.9600)
+   block variance 1x: P(rule (b) picks D29) with exp(ln ratio - 1.645 SE) > T4: 0.0000 ; with 1.96 SE: 0.0000   (T4 = 1.0660)
+   block variance 6x: P(rule (b) picks D29) with exp(ln ratio - 1.645 SE) > T4: 0.9166 ; with 1.96 SE: 0.8581   (T4 = 1.0660)
+== (3) pw/lock2_r6_kill.out, row killed in either direction, per cell and s (constants fitted on all 77 / 70)
+   s = 1.0: A 0.0291  C_P 0.0093  D43 0.0103  BC 0.0013 ; A + C_P + D43 + BC = 0.0500 ; A + BC + D43 = 0.0407 ; A + C_P + D43 = 0.0487
+   s = 1.2: A 0.0340  C_P 0.0253  D43 0.0280  BC 0.0106 ; A + C_P + D43 + BC = 0.0979 ; A + BC + D43 = 0.0726 ; A + C_P + D43 = 0.0873
+   s = 1.4: A 0.0367  C_P 0.0435  D43 0.0459  BC 0.0285 ; A + C_P + D43 + BC = 0.1546 ; A + BC + D43 = 0.1111 ; A + C_P + D43 = 0.1261
+== (4) R6 plant constants at f = 0.5: f' = f/(2-f) = 0.3333 ; df'/df = 2/(2-f)^2 = 0.8889 ; x sqrt(n'/n) = sqrt(0.75): 0.7698 ; 1 - that = 0.2302 ; its square = 0.5926 ; 4f'(1-f') = 0.8889

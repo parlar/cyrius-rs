@@ -1,0 +1,20 @@
+== R6 power at the bar: mean over the 147 samples of the closed-form flag probability, k = 4 cut 3.354, b_ref = 0
+C_P n_bar 390 {1.0: (np.float64(0.993), np.float64(0.993)), 1.2: (np.float64(0.925), np.float64(0.939)), 1.4: (np.float64(0.768), np.float64(0.795))} (draft form, corrected form)
+C_T n_bar 357 {1.0: (np.float64(0.986), np.float64(0.986)), 1.2: (np.float64(0.889), np.float64(0.905)), 1.4: (np.float64(0.709), np.float64(0.732))} (draft form, corrected form)
+D43 n_bar 375 {1.0: (np.float64(0.99), np.float64(0.99)), 1.2: (np.float64(0.91), np.float64(0.925)), 1.4: (np.float64(0.742), np.float64(0.768))} (draft form, corrected form)
+BC n_bar 556 {1.0: (np.float64(1.0), np.float64(1.0)), 1.2: (np.float64(0.991), np.float64(0.995)), 1.4: (np.float64(0.938), np.float64(0.958))} (draft form, corrected form)
+== R6 closed form against a direct simulation of the plant (made-up cohorts of 147, 3000 each; flags/sample)
+C_P s=1.2 b=0.0: simulated 0.934 | draft form 0.925 | corrected 0.939
+C_P s=1.4 b=0.0: simulated 0.789 | draft form 0.768 | corrected 0.795
+C_P s=1.2 b=0.4: simulated 0.941 | draft form 0.963 | corrected 0.948
+C_P s=1.2 b=-0.4: simulated 0.926 | draft form 0.863 | corrected 0.928
+D43 s=1.2 b=-0.4: simulated 0.910 | draft form 0.841 | corrected 0.912
+A s=1.2 b=-1.88: simulated 0.436 | draft form 0.074 | corrected 0.414
+== R7 (i) predicted misses of 17 (positives NOT flagged), k = 4 cut 3.354, no plant
+s*=1.0: unplanted form {'A': 2.6, 'B_T': 2.4, 'C_T': 0.2, 'D43': 0.2} | with the plant weight 0.593 (sensitivity only) {'A': 2.6, 'B_T': 2.4, 'C_T': 0.2, 'D43': 0.2}
+s*=1.2: unplanted form {'A': 6.7, 'B_T': 6.5, 'C_T': 1.7, 'D43': 1.5} | with the plant weight 0.593 (sensitivity only) {'A': 6.5, 'B_T': 6.4, 'C_T': 1.4, 'D43': 1.2}
+s*=1.4: unplanted form {'A': 10.2, 'B_T': 10.1, 'C_T': 4.7, 'D43': 4.3} | with the plant weight 0.593 (sensitivity only) {'A': 10.4, 'B_T': 10.3, 'C_T': 4.2, 'D43': 3.9}
+== R7 (i) closed form against a direct simulation: N=3 f=1/3 positives, excess fraction SD as in the N=4 cohort, own offset = b_ref (3000 draws of 17)
+C_T 1.2 simulated misses 1.6 | unplanted form 1.7 | weight 0.593 form 1.4
+A 1.2 simulated misses 6.6 | unplanted form 6.7 | weight 0.593 form 6.5
+== band rule: per-check level 1-0.95^(1/c), c = 3 * K_ref rows; 4 rows -> c = 12: 0.00427 ; band = [smallest j with P(X<=j) >= level/2, smallest j with P(X<=j) >= 1-level/2]
