@@ -209,6 +209,7 @@ def _sealed(repo):
 # ---------------------------------------------------------------- sealed
 
 def test_sealed_fresh_freeze(repo):
+    cases = 0
     before = _tree_snapshot(repo)
     res = _sealed(repo)
     r = _run_cli("check", "--repo", str(repo))
@@ -216,7 +217,7 @@ def test_sealed_fresh_freeze(repo):
     assert r.stdout.splitlines() == ["R9 check: step 1 ok", "R9 check: step 2 ok", "R9 check: step 3 ok",
                                      "R9 check: step 4 ok", "R9 check: sealed"], r.stdout
     assert _tree_snapshot(repo) == before, "check changed a file of the repository (or its .git)"
-    cases = 1
+    cases += 1
     print(f"R9 sealed: {cases} case checked; steps ok {res.passed}; command exit {r.returncode}; "
           f"{len(before)} files unchanged by check")
     assert cases == 1 and len(before) > 0
@@ -305,18 +306,20 @@ def test_step2_listed_file_changed_after_freeze(_template, tmp_path):
 
 
 def test_step2_new_or_deleted_test_file(_template, tmp_path):
+    cases = 0
     new = "experiments/zone-noise/tests/test_new.py"
     r = tmp_path / "new"
     shutil.copytree(_template, r)
     _write(r, new, "# added after the freeze\n")
     _commit(r, "code: new test", new)
     _fails(r, 2, new, "not in lock.json")
+    cases += 1
     gone = tmp_path / "gone"
     shutil.copytree(_template, gone)
     _git(gone, "rm", "-q", "--", TESTS[1])
     _commit(gone, "code: drop a test")
     _fails(gone, 2, TESTS[1])
-    cases = 2
+    cases += 1
     print(f"R9 step 2 test-file set: {cases} cases checked (a tracked test file added after the freeze, a locked test file removed); both fail at step 2")
     assert cases == 2
 
@@ -643,6 +646,7 @@ def test_ledger_started_finished(repo):
 
 
 def test_ledger_finished_refuses_changed_lock(repo):
+    cases = 0
     lock.ledger_started(repo)
     _append(repo, CODE[2], "fix\n")
     d = json.loads((repo / LOCK_JSON).read_text())
@@ -653,12 +657,13 @@ def test_ledger_finished_refuses_changed_lock(repo):
         lock.ledger_finished(repo)
     assert (repo / LEDGER).read_bytes() == before
     assert lock.ledger_state(repo) == "started"
-    cases = 1
+    cases += 1
     print(f"R9 ledger finished after a lock change: {cases} case checked; refused, state stays started (the test half is spent)")
     assert cases == 1
 
 
 def test_ledger_finished_refuses_moved_head(repo):
+    cases = 0
     lock.ledger_started(repo)
     _commit(repo, "code: a commit during the sealed run")
     before = (repo / LEDGER).read_bytes()
@@ -666,19 +671,20 @@ def test_ledger_finished_refuses_moved_head(repo):
         lock.ledger_finished(repo)
     assert (repo / LEDGER).read_bytes() == before
     assert lock.ledger_state(repo) == "started"
-    cases = 1
+    cases += 1
     print(f"R9 ledger finished after HEAD moved: {cases} case checked; refused, state stays started")
     assert cases == 1
 
 
 def test_amend_refused_after_started(repo):
+    cases = 0
     lock.ledger_started(repo)
     _append(repo, CODE[2], "fix\n")
     before = (repo / LOCK_JSON).read_bytes()
     with pytest.raises(lock.LockError, match="ledger"):
         lock.amend(repo, CODE[2], "fix during the sealed run")
     assert (repo / LOCK_JSON).read_bytes() == before
-    cases = 1
+    cases += 1
     print(f"R9 amend after started: {cases} case checked; refused, lock.json unchanged")
     assert cases == 1
 

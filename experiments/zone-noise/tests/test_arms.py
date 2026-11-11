@@ -42,6 +42,7 @@ TEST_IN_USE = [s for s in TEST_IDS if s != ASIDE]
 ALL_IDS = REF_IDS + TEST_IDS + POS_IDS
 CARRIERS = [("XR03", "A"), ("XR03", "E"), ("XT05", "D29"), ("XR09", "C_T")]
 PLANTED = ["XT02", "XT07", "XT11"]   # a D6 deficit (D6 locus at half depth) over sites 9-73 (segments of B and C)
+ZERO_E = ["XR06", "XT06"]            # no read over sites 74-96 at either locus: cell E has no voter (n = 0)
 COHORT_SEED = 7100                   # sample i of the list ALL_IDS uses seed COHORT_SEED + i (variants add 1000s)
 Q_SEED = 20261114
 
@@ -49,6 +50,8 @@ PLAN_REL = "docs/superpowers/plans/2026-11-11-zone-noise.md"
 CODE_REL = ["cyrius-rs/examples/noise_counts.rs", "cyrius-rs/examples/noise_madeup.rs", "experiments/zone-noise/analysis.py",
             "experiments/zone-noise/lock.py", "experiments/zone-noise/gene_blind.py"]
 ZN = "experiments/zone-noise"
+LABELLED_BLOCKS = ["Q1", "cells", "Q2", "Q3", "Q4", "Q5", "B0", "R5", "R6", "R7", "R8", "R10", "pass_gate", "ends"]
+LABEL_KEYS = {"exploratory", "exploratory_reason", "no_result", "verdict_withheld"}
 PER_SAMPLE_KEYS = {"k", "n", "k_a", "n_a", "k_b", "n_b", "k_plant", "n_plant", "n_gb", "ratios", "pi", "z", "z_w",
                    "z_prime", "abs_dev", "index"}
 
@@ -66,7 +69,7 @@ def world(tmp_path_factory, example_bins):
     layout = mc.locus_layout(SITE_FILE)
     rng = np.random.default_rng(Q_SEED)
     q = {s: (1.0 if i % 4 == 0 else float(rng.uniform(0.6, 0.95))) for i, s in enumerate(ALL_IDS)}
-    dirs = {name: base / name for name in ("bams", "flip", "mirror", "low", "planted")}
+    dirs = {name: base / name for name in ("bams", "flip", "mirror", "low", "planted", "zero")}
     for d in dirs.values():
         d.mkdir()
     seed = {s: COHORT_SEED + i for i, s in enumerate(ALL_IDS)}
@@ -86,7 +89,10 @@ def world(tmp_path_factory, example_bins):
         mc.write_locus_sample(dirs["planted"], s, layout=layout, seed=seed[s], q=q[s],
                               d6_segment_scale={j: 0.5 for j in mc.BC_SEGMENTS})
         built += 1
-    assert built == 20 + 15 + 30 + 40 + 3
+    for s in ZERO_E:
+        mc.write_locus_sample(dirs["zero"], s, layout=layout, seed=seed[s] + 4000, q=q[s], zero_segments=mc.ZERO_E_SEGMENTS)
+        built += 1
+    assert built == 20 + 15 + 30 + 40 + 3 + 2
 
     def cohort(name, ref_dir="bams", pos_dir="bams", test=None):
         """test: None -> TEST rows point to paths that do not exist; else {sample: path}."""
@@ -117,6 +123,12 @@ def world(tmp_path_factory, example_bins):
     shutil.copy(dirs["bams"] / "XT03.bam.bai", trunc / "XT03.bam.bai")
     w.cohort_trunc = cohort("cohort_trunc.tsv", test={**test_paths, "XT03": str(trunc / "XT03.bam")})
     w.cohort_missing = cohort("cohort_missing.tsv", test={**test_paths, "XT04": f"{base}/no_such_dir/XT04.bam"})
+    w.cohort_zero_test = cohort("cohort_zero_test.tsv", test={**test_paths, "XT06": f"{dirs['zero']}/XT06.bam"})
+    zero_ref = base / "cohort_zero_ref.tsv"
+    _tsv(zero_ref, ["sample", "bam", "json"],
+         [[s, f"{dirs['zero' if s == 'XR06' else 'bams']}/{s}.bam", "-"] for s in REF_IDS + POS_IDS]
+         + [[s, f"{base}/no_such_dir/{s}.bam", "-"] for s in TEST_IDS])
+    w.cohort_zero_ref = zero_ref
     w.positives = base / "positives.tsv"
     _tsv(w.positives, ["sample"], [[s] for s in POS_IDS])
     w.split_text = "".join("\t".join(r) + "\n" for r in [["sample", "superpop", "unit", "half"]]
@@ -138,7 +150,7 @@ def world(tmp_path_factory, example_bins):
     w.s2a_14 = s2a("s2a_14", POS_IDS[:14])
     print(f"ARMS world: {built} made-up BAMs written (REF {len(REF_IDS)}, TEST {len(TEST_IN_USE)} in use + 1 set aside without "
           f"BAM, POS {len(POS_IDS)}; flipped POS {len(POS_IDS)}, mirrored REF {len(REF_IDS)}, low-depth REF {len(REF_IDS)}, "
-          f"planted TEST {len(PLANTED)}); q_s below 1 for {sum(v < 1 for v in q.values())} of {len(q)} samples")
+          f"planted TEST {len(PLANTED)}, zero reads in cell E {len(ZERO_E)}); q_s below 1 for {sum(v < 1 for v in q.values())} of {len(q)} samples")
     return w
 
 
@@ -174,9 +186,47 @@ def s3(w, repo, run_dir, cohort, s2a=None, extra=()):
                   *extra, cwd=w.base)
 
 
-def s4(w, repo, run_dir, cohort):
+def s4(w, repo, run_dir, cohort, binary=None):
+    """--arm test; binary None: the default (the copy of the S3 binary saved in the run dir)."""
+    extra = ("--noise-counts", binary) if binary else ()
     return run_py(ANALYSIS_PY, "--arm", "test", "--repo", repo, "--cohort", cohort, "--run-dir", run_dir, "--jobs", JOBS,
-                  "--noise-counts", w.bins["noise_counts"], cwd=w.base)
+                  *extra, cwd=w.base)
+
+
+def ns(repo, run_dir, cohort=None, **kw):
+    """The argparse namespace of analysis.main for an in-process call (temp repositories only)."""
+    _guard(repo)
+    d = dict(repo=str(repo), cohort=str(cohort) if cohort else None, positives=None, s2a_dir=None, run_dir=str(run_dir),
+             jobs=JOBS, split=None, carriers=None, site_file=None, out_dir=None, noise_counts=None, restart=False, s5=False)
+    d.update(kw)
+    return types.SimpleNamespace(**d)
+
+
+def run_hashes(path):
+    return lock.parse_run_hashes(path)
+
+
+def label_problems(res, exploratory, no_result, withheld):
+    """(problems, blocks checked): every block of LABELLED_BLOCKS (the list of the brief, written here, not taken from
+    analysis.py) must carry the three labels with the expected truth values, equal to the `status` object."""
+    st = res["status"]
+    problems = []
+    if (st["exploratory"], bool(st["no_result"]), bool(st["verdict_withheld"])) != (exploratory, no_result, withheld):
+        problems.append(f"status: {st['exploratory']}, {st['no_result']}, {st['verdict_withheld']}")
+    checked = 0
+    for b in LABELLED_BLOCKS:
+        checked += 1
+        blk = res.get(b)
+        if not isinstance(blk, dict) or not (LABEL_KEYS | {"value"}) <= set(blk):
+            problems.append(f"{b}: labels missing")
+            continue
+        if blk["exploratory"] is not exploratory or (exploratory and not blk["exploratory_reason"]):
+            problems.append(f"{b}: exploratory {blk['exploratory']!r}")
+        if bool(blk["no_result"]) != no_result or blk["no_result"] != st["no_result"]:
+            problems.append(f"{b}: no_result {blk['no_result']!r}")
+        if bool(blk["verdict_withheld"]) != withheld or blk["verdict_withheld"] != st["verdict_withheld"]:
+            problems.append(f"{b}: verdict_withheld {blk['verdict_withheld']!r}")
+    return problems, checked
 
 
 def s5(w, repo, run_dir):
@@ -264,6 +314,16 @@ def frozen(world, healthy, tmp_path_factory):
     return repo, run
 
 
+@pytest.fixture(scope="module")
+def stopped(world, tmp_path_factory):
+    """An S3 state that ended in a stop (R2: positives built the other way round); not frozen."""
+    base = tmp_path_factory.mktemp("stopped")
+    repo = make_repo(base / "repo", world)
+    run_dir = base / "run"
+    r = s3(world, repo, run_dir, world.cohort_flip)
+    return types.SimpleNamespace(repo=repo, run=run_dir, r=r, out=repo / ZN)
+
+
 def test_s3_healthy(world, healthy):
     r = healthy.r
     assert r.returncode == 0, r.stdout + r.stderr
@@ -283,15 +343,22 @@ def test_s3_healthy(world, healthy):
     assert rr["results"]["R2"]["signs"] == {"A": "-", "B_T": "-", "C_T": "-", "D43": "-"}
     assert res["K_ref"]["rows"], "K_ref is empty in the healthy cohort"
     assert res["M5_rerun"]["all_inside"] and res["M5_rerun"]["n_inside"] == 11, res["M5_rerun"]
-    assert stops(r.stdout) == [] and rr["stops"] == []
+    assert stops(r.stdout) == [] and rr["stops"] == [] and rr["restarts"] == 0
     assert rr["groups"] == {"REF": REF_IDS, "TEST": TEST_IN_USE, "POS": POS_IDS}
     # no TEST BAM is opened: the cohort table's TEST paths do not exist, and nothing of TEST is in the run dir
     test_paths = [row["bam"] for row in csv.DictReader(open(world.cohort_s3), delimiter="\t") if row["sample"] in TEST_IDS]
     assert len(test_paths) == 16 and not any(os.path.exists(p) for p in test_paths)
     names = sorted(p.name for p in healthy.run.iterdir())
-    assert names == sorted([f"{s}.names.json.gz" for s in REF_IDS + POS_IDS] + ["tables_ref.tsv", "extras_ref.tsv"]), names
-    rows = analysis.read_run_hashes(healthy.out / "run_hashes.tsv")
-    assert len(rows) == 35 + 2 and sorted({r_[1] for r_ in rows}) == ["POS", "REF"]
+    assert names == sorted([f"{s}.names.json.gz" for s in REF_IDS + POS_IDS]
+                           + ["tables_ref.tsv", "extras_ref.tsv", "noise_counts.bin"]), names
+    # the binary used is saved in the run dir; its sha256 is in ref_results.json and in a REF row of run_hashes.tsv
+    bin_sha = hashlib.sha256((healthy.run / "noise_counts.bin").read_bytes()).hexdigest()
+    built_sha = hashlib.sha256(Path(world.bins["noise_counts"]).read_bytes()).hexdigest()
+    assert bin_sha == built_sha == rr["sha256"]["noise_counts"]
+    assert os.access(healthy.run / "noise_counts.bin", os.X_OK)
+    rows = run_hashes(healthy.out / "run_hashes.tsv")
+    assert len(rows) == 35 + 3 and sorted({r_[1] for r_ in rows}) == ["POS", "REF"]
+    assert ["-", "REF", "noise_counts.bin", bin_sha] in rows
     # no per-sample number on stdout or in ref_results.json
     on_stdout = [s for s in ALL_IDS if s in r.stdout]
     assert on_stdout == [], on_stdout
@@ -301,9 +368,8 @@ def test_s3_healthy(world, healthy):
     print(f"ARMS S3 healthy: exit 0; R3 alive {r3_alive}/9, R5 not below lo {r5_alive}/9, tripwire quiet {trip_quiet}/9, "
           f"R4 0 of {res['R4']['pairs_checked']} pairs; signs {''.join(rr['results']['R2']['signs'].values())}; "
           f"K_ref {res['K_ref']['rows']}; M5 {res['M5_rerun']['n_inside']}/11 inside; {len(test_paths)} TEST paths absent, "
-          f"0 TEST files in the run dir; run_hashes rows {len(rows)}; per-sample check: {nodes} JSON nodes, 0 violations, "
-          f"0 of {len(ALL_IDS)} IDs on stdout")
-
+          f"0 TEST files in the run dir; binary saved (sha256 {bin_sha[:12]} in ref_results and run_hashes); run_hashes rows "
+          f"{len(rows)}; per-sample check: {nodes} JSON nodes, 0 violations, 0 of {len(ALL_IDS)} IDs on stdout")
 
 
 def test_per_sample_check_can_fail(healthy):
@@ -363,10 +429,10 @@ def _s3_stop_case(world, tmp_path, cohort, s2a=None):
     return repo, r
 
 
-def test_s3_stop_sign_gate(world, tmp_path):
-    repo, r = _s3_stop_case(world, tmp_path, world.cohort_flip)
+def test_s3_stop_sign_gate(stopped):
+    r = stopped.r
     st = stops(r.stdout)
-    rr = json.loads((repo / ZN / "ref_results.json").read_text())  # results are written before the stop
+    rr = json.loads((stopped.out / "ref_results.json").read_text())  # results are written before the stop
     print(f"ARMS S3 stop R2: positives built the other way round (D7 locus at half depth); exit {r.returncode}; "
           f"stop lines {len(st)}: {[ln[:60] for ln in st]}")
     assert r.returncode == 2, r.stdout + r.stderr
@@ -407,10 +473,8 @@ def test_s3_stop_m5(world, tmp_path):
 def test_s3_stop_r3_by_n_gb_source(world, tmp_path):
     """R3 with a made-up n_gb source that is too large for one sample (the dependency is a parameter of the arm)."""
     repo = make_repo(tmp_path / "repo", world)
-    args = types.SimpleNamespace(repo=str(repo), cohort=str(world.cohort_s3), positives=str(world.positives),
-                                 s2a_dir=str(world.s2a), run_dir=str(tmp_path / "run"), jobs=JOBS, split=None, carriers=None,
-                                 site_file=None, out_dir=None, noise_counts=str(world.bins["noise_counts"]), restart=False)
-    _guard(args.repo)
+    args = ns(repo, tmp_path / "run", world.cohort_s3, positives=str(world.positives), s2a_dir=str(world.s2a),
+              noise_counts=str(world.bins["noise_counts"]))
     buf = io.StringIO()
     with redirect_stdout(buf):
         status = analysis.arm_ref(args, n_gb_fn=functools.partial(mc.inflated_n_gb, bam_name="XR05.bam", factor=1.5))
@@ -422,6 +486,21 @@ def test_s3_stop_r3_by_n_gb_source(world, tmp_path):
           f"{len(st) - len(r3)}; samples below the median clause per cell: {sorted({tuple(v) for v in below.values()})}")
     assert status == 2
     assert len(r3) == 9 and all(v == ["XR05"] for v in below.values())
+
+
+def test_s3_zero_reads_named(world, tmp_path):
+    """A REF sample with no read in cell E: the table stop names the sample and the cell (both arms), results first."""
+    repo, r = _s3_stop_case(world, tmp_path, world.cohort_zero_ref)
+    st = stops(r.stdout)
+    table = [ln for ln in st if ln.startswith("STOP: S3 table: ")]
+    rr = json.loads((repo / ZN / "ref_results.json").read_text())
+    print(f"ARMS S3 zero reads: XR06 without reads in cell E; exit {r.returncode}; table stop lines {len(table)}: "
+          f"{[ln[:60] for ln in table]}; other stops {[ln[:40] for ln in st if ln not in table]}; stops in ref_results.json "
+          f"{len(rr['stops'])}")
+    assert r.returncode == 2, r.stdout + r.stderr
+    assert table == [f"STOP: S3 table: sample XR06, arm {a}, cell E: n, n_a, n_b, n_gb <= 0 (a cell without voters is "
+                     "broken counting; no z)" for a in ("30x", "native")], table
+    assert rr["stops"][:2] == table and rr["table_problems"] == 2
 
 
 def test_r4_wiring_counts_planted_difference(healthy):
@@ -462,49 +541,122 @@ def test_s3_stop_a1_fewer_than_15_positives(world, tmp_path):
 
 
 def test_guard_refuses_other_half(tmp_path):
-    refused = 0
-    for arm, group in (("ref", "TEST"), ("test", "REF"), ("test", "POS"), ("other", "REF")):
-        with pytest.raises(analysis.ArmRefusal):
-            analysis.guard(arm, group)
-        refused += 1
-    task = {"arm": "ref", "sample": "XT01", "group": "TEST", "bam": str(tmp_path / "XT01.bam"),
+    """The guard checks each sample against the SPLIT (and the TEST in-use list), not against the group label."""
+    split = {"XR01": "REF", "XT01": "TEST", "XT16": "TEST"}
+    test_in_use = ["XT01"]
+    refused = []
+    for arm, sample, group in (("ref", "XT01", "TEST"), ("ref", "XT01", "REF"), ("ref", "XT01", "POS"),
+                               ("ref", "XR01", "POS"), ("test", "XR01", "REF"), ("test", "XR01", "TEST"),
+                               ("test", "XP01", "POS"), ("test", "XT16", "TEST"), ("other", "XR01", "REF")):
+        with pytest.raises(analysis.ArmRefusal, match=sample):
+            analysis.guard(arm, sample, group, split, test_in_use)
+        refused.append((arm, sample, group))
+    task = {"arm": "ref", "sample": "XT01", "group": "REF", "bam": str(tmp_path / "XT01.bam"),
             "names_out": str(tmp_path / "XT01.names.json.gz"), "binary": str(tmp_path / "no_binary"),
-            "site_file": str(SITE_FILE), "q_s": 1.0, "n_gb_fn": None}
-    with pytest.raises(analysis.ArmRefusal):
-        analysis.count_sample(task)  # the guard fires before the binary (which does not exist) is run
-    refused += 1
-    with pytest.raises(analysis.ArmRefusal):
-        analysis._tasks("ref", (("TEST", ["XT01"]),), {"XT01": "x.bam"}, {"XT01": 1.0}, str(tmp_path), "b", "s", None)
-    refused += 1
-    allowed = sum(1 for arm, group in (("ref", "REF"), ("ref", "POS"), ("test", "TEST")) if analysis.guard(arm, group) is None)
-    print(f"ARMS guard: {refused} refusals checked (4 group/arm pairs, the per-sample step, the task builder); {allowed} allowed pairs")
-    assert (refused, allowed) == (6, 3)
+            "site_file": str(SITE_FILE), "q_s": 1.0, "n_gb_fn": None, "split": split, "test_in_use": test_in_use}
+    with pytest.raises(analysis.ArmRefusal, match="XT01"):
+        analysis.count_sample(task)  # a TEST id labelled REF: the guard fires before the binary (which does not exist) runs
+    refused.append("count_sample: TEST id labelled REF")
+    with pytest.raises(analysis.ArmRefusal, match="XT01"):  # a TEST id smuggled into the REF list
+        analysis._tasks("ref", (("REF", ["XR01", "XT01"]),), {"XR01": "a.bam", "XT01": "x.bam"}, {"XR01": 1.0, "XT01": 1.0},
+                        str(tmp_path), "b", "s", None, split, test_in_use)
+    refused.append("task builder: TEST id in the REF list")
+    allowed = 0
+    for arm, sample, group in (("ref", "XR01", "REF"), ("ref", "XP01", "POS"), ("test", "XT01", "TEST")):
+        assert analysis.guard(arm, sample, group, split, test_in_use) is None
+        allowed += 1
+    print(f"ARMS guard: {len(refused)} refusals checked (9 sample/group/arm cases against the split, the per-sample step "
+          f"and the task builder with a TEST id smuggled into the REF list); {allowed} allowed cases")
+    assert (len(refused), allowed) == (11, 3)
     assert list(tmp_path.iterdir()) == []
 
 
-def test_s3_refusals_and_one_restart(world, healthy, frozen, tmp_path):
-    """S3 never recomputes a frozen state, runs again only with --restart, once, and refuses a different thin.json."""
+def test_s3_refusals_and_one_restart(world, healthy, stopped, frozen, tmp_path):
+    """S3 never recomputes a frozen state (whatever --out-dir is), runs again only with --restart, only after a stop,
+    once, and refuses a different thin.json."""
+    assert stopped.r.returncode == 2
     cases = {}
     r = s3(world, frozen[0], tmp_path / "f_run", world.cohort_s3)
     cases["lock.json exists"] = (r.returncode, "lock.json exists" in r.stderr)
+    other_out = tmp_path / "other_out"
+    r = s3(world, frozen[0], tmp_path / "f_run2", world.cohort_s3, extra=("--out-dir", other_out))
+    cases["lock.json in the repo, other --out-dir"] = (r.returncode, "lock.json exists" in r.stderr and not other_out.exists())
     repo, run = copy_state((healthy.repo, healthy.run), tmp_path / "h")
     before = dir_snapshot(repo / ZN)
     r = s3(world, repo, run, world.cohort_s3)
     cases["no --restart"] = (r.returncode, "only with --restart" in r.stderr and dir_snapshot(repo / ZN) == before)
+    r = s3(world, repo, run, world.cohort_s3, extra=("--restart",))
+    cases["restart without a stop"] = (r.returncode, "lists no stop" in r.stderr and dir_snapshot(repo / ZN) == before)
+    repo, run = copy_state((stopped.repo, stopped.run), tmp_path / "s")
     thin = repo / ZN / "thin.json"
     keep = thin.read_bytes()
     thin.write_bytes(keep.replace(b"0.", b"0.9", 1))
-    r = s3(world, repo, run, world.cohort_s3, extra=("--restart",))
+    r = s3(world, repo, run, world.cohort_flip, extra=("--restart",))
     cases["different thin.json"] = (r.returncode, "differs" in r.stderr)
     thin.write_bytes(keep)
-    r = s3(world, repo, run, world.cohort_s3, extra=("--restart",))
+    r = s3(world, repo, run, world.cohort_flip, extra=("--restart",))
     rr = json.loads((repo / ZN / "ref_results.json").read_text())
-    cases["one restart runs"] = (r.returncode, rr["run_number"] == 2)
-    r = s3(world, repo, run, world.cohort_s3, extra=("--restart",))
-    cases["a second restart"] = (r.returncode, "allows one restart" in r.stderr)
+    cases["one restart runs"] = (r.returncode, rr["restarts"] == 1 and len(rr["stops"]) == 1)
+    before = dir_snapshot(repo / ZN)
+    r = s3(world, repo, run, world.cohort_flip, extra=("--restart",))
+    cases["a second restart"] = (r.returncode, "restarted once" in r.stderr and dir_snapshot(repo / ZN) == before)
     print(f"ARMS S3 refusals: {len(cases)} cases checked (exit status, reason found): {cases}")
-    assert cases == {"lock.json exists": (1, True), "no --restart": (1, True), "different thin.json": (1, True),
-                     "one restart runs": (0, True), "a second restart": (1, True)}
+    assert cases == {"lock.json exists": (1, True), "lock.json in the repo, other --out-dir": (1, True),
+                     "no --restart": (1, True), "restart without a stop": (1, True), "different thin.json": (1, True),
+                     "one restart runs": (2, True), "a second restart": (1, True)}
+
+
+def test_s3_restart_writes_all_or_none(world, stopped, tmp_path, monkeypatch):
+    """A restart that crashes after counting (here: while ref_results.json is being written) leaves the out dir and the
+    run dir exactly as they were: no flips.json of one run next to the ref_results.json of another, no temp file. The
+    restart counts other positives (the healthy ones), so a file written in place would differ from the one before."""
+    repo, run = copy_state((stopped.repo, stopped.run), tmp_path)
+    before_out, before_run = dir_snapshot(repo / ZN), dir_snapshot(run)
+    real = analysis.dump_json
+
+    def crash_on_ref_results(obj):
+        if isinstance(obj, dict) and obj.get("stage") == "S3":
+            raise RuntimeError("made-up crash while writing ref_results.json")
+        return real(obj)
+
+    monkeypatch.setattr(analysis, "dump_json", crash_on_ref_results)
+    args = ns(repo, run, world.cohort_s3, positives=str(world.positives), s2a_dir=str(world.s2a),
+              noise_counts=str(world.bins["noise_counts"]), restart=True)
+    with pytest.raises(RuntimeError, match="made-up crash"):
+        with redirect_stdout(io.StringIO()):
+            analysis.arm_ref(args)
+    left = sorted(p.name for d in (repo / ZN, run) for p in Path(d).iterdir() if p.name.startswith("."))
+    same = (dir_snapshot(repo / ZN) == before_out, dir_snapshot(run) == before_run)
+    print(f"ARMS S3 restart all or none: crash while writing ref_results.json; out dir unchanged {same[0]} "
+          f"({len(before_out)} files), run dir unchanged {same[1]} ({len(before_run)} files); temp entries left {left}")
+    assert same == (True, True) and left == []
+    assert sorted(p.name for p in run.iterdir()) == sorted(before_run)
+
+
+def test_result_files_written_atomically(tmp_path, monkeypatch):
+    """MINOR 4: a result file is written to a temp file beside it and renamed: a write that fails half-way leaves the
+    old file whole and no temp file."""
+    target = tmp_path / "s4_results.json"
+    target.write_bytes(b"old\n")
+    cases = 0
+    analysis._write_bytes(target, b"new\n")
+    assert target.read_bytes() == b"new\n" and sorted(p.name for p in tmp_path.iterdir()) == ["s4_results.json"]
+    cases += 1
+
+    def half_then_fail(path, data, mode):
+        with open(path, "wb") as fh:
+            fh.write(data[:2])
+        raise OSError("made-up disk full")
+
+    monkeypatch.setattr(analysis, "_write_tmp", half_then_fail)
+    with pytest.raises(OSError, match="disk full"):
+        analysis._write_bytes(target, b"newer\n")
+    left = sorted(p.name for p in tmp_path.iterdir())
+    print(f"ARMS atomic write: {cases + 1} cases checked; after a failed write the file holds {target.read_bytes()!r}; "
+          f"files in the dir {left}")
+    assert target.read_bytes() == b"new\n" and left == ["s4_results.json"]
+    cases += 1
+    assert cases == 2
 
 
 # ---------------------------------------------------------------- the seal and S4
@@ -523,12 +675,12 @@ def test_seal_test_arm_before_freeze(world, healthy, tmp_path):
     assert not (repo / lock.LEDGER).exists()
 
 
-def _chain(world, repo, run, cohort=None):
+def _chain(world, repo, run, cohort=None, binary=None):
     """S4 then S5 (S5 with the cohort table and the BAM directory moved away). Returns the outputs."""
     out = types.SimpleNamespace(repo=repo, run=run)
     out.ledger_before = ledger_lines(repo)
-    out.hashes_before = analysis.read_run_hashes(repo / ZN / "run_hashes.tsv")
-    out.r4 = s4(world, repo, run, cohort or world.cohort_full)
+    out.hashes_before = run_hashes(repo / ZN / "run_hashes.tsv")
+    out.r4 = s4(world, repo, run, cohort or world.cohort_full, binary=binary)
     out.ledger_after = ledger_lines(repo)
     bams, hidden = world.dirs["bams"], world.base / "bams_hidden"
     coh, coh_hidden = world.cohort_full, world.base / "cohort_full.hidden"
@@ -557,26 +709,108 @@ def test_seal_s4_once(world, chain1):
     assert chain1.ledger_before == ["event\thead\tlock_sha256"]
     assert chain1.ledger_after == ["event\thead\tlock_sha256", f"started\t{head}\t{lock_sha}", f"finished\t{head}\t{lock_sha}"]
     assert (run / "tables_test.tsv").is_file() and (run / "extras_test.tsv").is_file()
-    rows = analysis.read_run_hashes(repo / ZN / "run_hashes.tsv")
+    rows = run_hashes(repo / ZN / "run_hashes.tsv")
     new = rows[len(chain1.hashes_before):]
     assert rows[:len(chain1.hashes_before)] == chain1.hashes_before
     assert sorted(x[0] for x in new) == sorted(TEST_IN_USE + ["-", "-"]) and {x[1] for x in new} == {"TEST"}
     s4r = json.loads((repo / ZN / "s4_results.json").read_text())
     assert s4r["stops"] == [] and stops(r.stdout) == []
+    rr = json.loads((repo / ZN / "ref_results.json").read_text())
+    assert s4r["noise_counts"]["sha256"] == rr["sha256"]["noise_counts"] and s4r["noise_counts"]["same_as_s3"] is True
+    assert s4r["noise_counts"]["source"] == "saved copy"
     bad, nodes = per_sample_violations(s4r, {20, 15, 35}, set(ALL_IDS))
     assert bad == [], bad[:10]
+    assert nodes > 150
     # a second --arm test (after the S4 outputs are committed, as the `result:` commit would) is refused by step 4
     _commit(repo, "result: S4 outputs (made-up rehearsal)")
     snap_run, snap_out = dir_snapshot(run), dir_snapshot(repo / ZN)
     r2 = s4(world, repo, run, world.cohort_full)
     last = r2.stdout.splitlines()[-1]
     print(f"ARMS seal S4 once: exit {r.returncode}; ledger {[ln.split(chr(9))[0] for ln in chain1.ledger_after[1:]]}; "
-          f"TEST rows appended {len(new)} ({len(TEST_IN_USE)} names + 2 tables); s4_results per-sample check {nodes} nodes, 0 "
-          f"violations; second run exit {r2.returncode}, {last[:40]!r}; run dir and out dir unchanged "
-          f"{dir_snapshot(run) == snap_run and dir_snapshot(repo / ZN) == snap_out}")
+          f"TEST rows appended {len(new)} ({len(TEST_IN_USE)} names + 2 tables); binary: the saved S3 copy; s4_results "
+          f"per-sample check {nodes} nodes, 0 violations; second run exit {r2.returncode}, {last[:40]!r}; run dir and out "
+          f"dir unchanged {dir_snapshot(run) == snap_run and dir_snapshot(repo / ZN) == snap_out}")
     assert r2.returncode == 2 and last.startswith("STOP: R9 (step 4): ")
     assert dir_snapshot(run) == snap_run and dir_snapshot(repo / ZN) == snap_out
     assert len(new) == 17
+
+
+def _wrapper(tmp_path, binary):
+    """A different binary that counts the same: a shell script that runs the built one (another sha256)."""
+    w = tmp_path / "noise_counts_wrapper"
+    w.write_text(f"#!/bin/sh\nexec '{binary}' \"$@\"\n")
+    w.chmod(0o755)
+    return w
+
+
+def test_seal_binary_differs_stops_before_started(world, frozen, tmp_path):
+    """IMPORTANT 2: --arm test counts with the binary of S3. A different --noise-counts, or a saved copy that is
+    altered or missing, is `STOP: R9: noise_counts binary differs ...` before `started` (no amendment entry)."""
+    outcomes = {}
+    wrapper = _wrapper(tmp_path, world.bins["noise_counts"])
+    for case in ("different --noise-counts", "saved copy altered", "saved copy missing"):
+        repo, run = copy_state(frozen, tmp_path / case.replace(" ", "_"))
+        binary = None
+        if case == "different --noise-counts":
+            binary = wrapper
+        elif case == "saved copy altered":
+            with open(run / "noise_counts.bin", "ab") as fh:
+                fh.write(b"\0")
+        else:
+            (run / "noise_counts.bin").unlink()
+        before_run = dir_snapshot(run)
+        r = s4(world, repo, run, world.cohort_full, binary=binary)
+        st = stops(r.stdout)
+        outcomes[case] = (r.returncode, len(st) == 1 and st[0].startswith(
+            "STOP: R9: noise_counts binary differs from the one used at S3"), lock.ledger_state(repo),
+            dir_snapshot(run) == before_run)
+    print(f"ARMS seal binary: {len(outcomes)} cases checked (exit, the R9 line, ledger state, run dir unchanged): {outcomes}")
+    assert outcomes == {c: (2, True, "fresh", True) for c in ("different --noise-counts", "saved copy altered",
+                                                                "saved copy missing")}
+
+
+def test_seal_binary_amended_runs(world, frozen, tmp_path):
+    """With an amendment entry for noise_counts.rs in lock.json, a different --noise-counts is accepted; its sha256
+    and the amendment's reason are recorded in s4_results.json."""
+    repo, run = copy_state(frozen, tmp_path / "state")
+    wrapper = _wrapper(tmp_path, world.bins["noise_counts"])
+    _write(repo, "cyrius-rs/examples/noise_counts.rs", "// stand-in, amended (made-up)\n")
+    reason = "made-up rehearsal: noise_counts.rs amended after the freeze"
+    r = run_py(LOCK_PY, "amend", "--repo", repo, "--file", "cyrius-rs/examples/noise_counts.rs", "--reason", reason, cwd=world.base)
+    assert r.returncode == 0, r.stdout + r.stderr
+    _commit(repo, "amend: noise_counts.rs (made-up rehearsal)")
+    assert lock.check(repo).ok
+    r = s4(world, repo, run, world.cohort_full, binary=wrapper)
+    assert r.returncode == 0, r.stdout + r.stderr
+    s4r = json.loads((repo / ZN / "s4_results.json").read_text())
+    nc = s4r["noise_counts"]
+    want_sha = hashlib.sha256(wrapper.read_bytes()).hexdigest()
+    print(f"ARMS seal binary amended: exit {r.returncode}; ledger {lock.ledger_state(repo)}; recorded sha256 is the given "
+          f"binary's {nc['sha256'] == want_sha}; same as S3 {nc['same_as_s3']}; reason recorded {nc.get('amendment_reason') == reason}")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert lock.ledger_state(repo) == "finished"
+    assert nc["sha256"] == want_sha and nc["same_as_s3"] is False and nc["amendment_reason"] == reason
+
+
+def test_seal_ref_results_hashes_checked_before_started(world, healthy, tmp_path):
+    """MINOR 2: the sha256 values that ref_results.json records for thin.json, flips.json, tables_ref.tsv and
+    extras_ref.tsv are checked against the files before `started`."""
+    outcomes = {}
+    for name in ("thin.json", "flips.json", "tables_ref.tsv", "extras_ref.tsv"):
+        repo, run = copy_state((healthy.repo, healthy.run), tmp_path / name)
+        p = repo / ZN / "ref_results.json"
+        rr = json.loads(p.read_text())
+        rr["sha256"][name] = "0" * 64
+        p.write_bytes(analysis.dump_json(rr))
+        freeze(world, repo)  # the doctored ref_results.json is what the lock holds: the seal itself passes
+        assert lock.check(repo).ok
+        r = s4(world, repo, run, world.cohort_full)
+        st = stops(r.stdout)
+        outcomes[name] = (r.returncode, len(st) == 1 and st[0].startswith("STOP: R9: ") and name in st[0],
+                          lock.ledger_state(repo), any(p_.name.startswith("XT") for p_ in run.iterdir()))
+    print(f"ARMS seal ref_results hashes: {len(outcomes)} cases checked (exit, R9 line naming the file, ledger, TEST file "
+          f"in the run dir): {outcomes}")
+    assert outcomes == {n: (2, True, "fresh", False) for n in ("thin.json", "flips.json", "tables_ref.tsv", "extras_ref.tsv")}
 
 
 def test_seal_crash_after_started(world, frozen, tmp_path):
@@ -590,12 +824,14 @@ def test_seal_crash_after_started(world, frozen, tmp_path):
     res = json.loads((repo / ZN / "result.json").read_text())
     print(f"ARMS seal crash after started: truncated XT03; exit {r.returncode} ({r.stderr.strip()[:90]!r}); ledger {events} "
           f"state {state}; rerun exit {r2.returncode} ({stops(r2.stdout)[-1][:30] if stops(r2.stdout) else ''!r}), state {state2}; "
-          f"S5 exit {r5.returncode}, exploratory {res['exploratory']}, computed {res['computed']}")
+          f"S5 exit {r5.returncode}, exploratory {res['status']['exploratory']}, computed {res['computed']}")
     assert r.returncode == 1 and "XT03" in r.stderr and "noise_counts" in r.stderr
     assert events == ["started"] and state == "started"
+    assert not (run / "tables_test.tsv").exists()
     assert r2.returncode == 2 and stops(r2.stdout) and stops(r2.stdout)[-1].startswith("STOP: R9 (step ")
     assert state2 == "started"
-    assert r5.returncode == 2 and res["exploratory"] is True and "spent" in res["exploratory_reason"]
+    assert r5.returncode == 2 and res["status"]["exploratory"] is True and "spent" in res["status"]["exploratory_reason"]
+    assert res["computed"] is False and res["status"]["no_result"]
     assert "STOP: R9: " in r5.stdout and "no verdict moves" in res["summary"]
 
 
@@ -617,9 +853,54 @@ def test_seal_s3_table_mismatch_stops_before_started(world, frozen, tmp_path):
     st = stops(r.stdout)
     print(f"ARMS seal S3 table changed after the freeze: exit {r.returncode}; {st[0][:80] if st else ''!r}; ledger state "
           f"{lock.ledger_state(repo)}; TEST files in the run dir {sum(1 for p in run.iterdir() if p.name.startswith('XT'))}")
-    assert r.returncode == 2 and len(st) == 1 and st[0].startswith("STOP: R9: the S3 tables do not match") and "extras_ref.tsv" in st[0]
+    assert r.returncode == 2 and len(st) == 1 and st[0].startswith("STOP: R9: ") and "extras_ref.tsv" in st[0]
     assert lock.ledger_state(repo) == "fresh"
     assert not any(p.name.startswith("XT") for p in run.iterdir())
+
+
+def test_s4_arithmetic_failure_after_finished(world, frozen, tmp_path):
+    """IMPORTANT 3: `finished` follows the tables. The post-table arithmetic raising (injected through a parameter)
+    is a reported stop in s4_results.json, exit 2, ledger `finished`; --s5 then runs, not exploratory, labelled."""
+    repo, run = copy_state(frozen, tmp_path)
+
+    def broken(*a, **k):
+        raise ZeroDivisionError("made-up arithmetic failure\nsecond line")
+
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        status = analysis.arm_test(ns(repo, run, world.cohort_full), s4_arith=broken)
+    s4r = json.loads((repo / ZN / "s4_results.json").read_text())
+    state = lock.ledger_state(repo)
+    r5 = s5(world, repo, run)
+    res = json.loads((repo / ZN / "result.json").read_text())
+    problems, checked = label_problems(res, exploratory=False, no_result=False, withheld=True)
+    print(f"ARMS S4 arithmetic failure: status {status}; ledger {state}; tables_test present {(run / 'tables_test.tsv').is_file()}; "
+          f"s4_results stops {s4r['stops']}; S5 exit {r5.returncode}, exploratory {res['status']['exploratory']}, "
+          f"verdict_withheld {res['status']['verdict_withheld']}; {checked} blocks checked, label problems {problems}")
+    assert status == 2 and state == "finished"
+    assert (run / "tables_test.tsv").is_file() and (run / "extras_test.tsv").is_file()
+    assert s4r["stops"] == ["STOP: S4 arithmetic: ZeroDivisionError: made-up arithmetic failure | second line"]
+    assert "STOP: S4 arithmetic: " in buf.getvalue()
+    assert r5.returncode == 2 and res["computed"] is True
+    assert problems == [] and checked == len(LABELLED_BLOCKS)
+    assert any("S4 arithmetic" in w for w in res["status"]["verdict_withheld"])
+
+
+def test_s4_zero_reads_named(world, frozen, tmp_path):
+    """A TEST sample with no read in cell E: the stop names the sample and the cell; the tables are written; finished."""
+    repo, run = copy_state(frozen, tmp_path)
+    r = s4(world, repo, run, world.cohort_zero_test)
+    st = stops(r.stdout)
+    table = [ln for ln in st if ln.startswith("STOP: S4 table: ")]
+    s4r = json.loads((repo / ZN / "s4_results.json").read_text())
+    print(f"ARMS S4 zero reads: XT06 without reads in cell E; exit {r.returncode}; ledger {lock.ledger_state(repo)}; table "
+          f"stop lines {len(table)}: {[ln[:60] for ln in table]}; other stops {[ln[:40] for ln in st if ln not in table]}")
+    assert r.returncode == 2
+    assert lock.ledger_state(repo) == "finished" and (run / "tables_test.tsv").is_file()
+    want = [f"STOP: S4 table: sample XT06, arm {a}, cell E: n, n_a, n_b, n_gb <= 0 (a cell without voters is broken "
+            "counting; no z)" for a in ("30x", "native")]
+    assert [ln.replace(" (S4: reported, not repaired)", "") for ln in table] == want
+    assert s4r["stops"][:2] == want
 
 
 # ---------------------------------------------------------------- S5
@@ -630,44 +911,138 @@ def test_s5_healthy(chain1):
     res = json.loads((chain1.repo / ZN / "result.json").read_text())
     rr = json.loads((chain1.repo / ZN / "ref_results.json").read_text())
     k_ref = rr["results"]["K_ref"]["rows"]
-    assert res["exploratory"] is False and res["computed"] is True and res["ledger_state"] == "finished"
-    blocks = ["cells", "Q2", "Q3", "Q4", "Q5", "R6", "R7", "R8", "R10", "pass_gate", "ends"]
-    assert all(b in res for b in blocks)
+    assert res["status"]["exploratory"] is False and res["computed"] is True and res["status"]["ledger_state"] == "finished"
+    assert all(b in res for b in LABELLED_BLOCKS)
+    v = {b: res[b]["value"] for b in LABELLED_BLOCKS}
     for c in analysis.CELL_ORDER:
-        cell = res["cells"][c]
-        assert set(cell) == {"pooled", "ref_only", "test_only", "R5", "tripwire"}
+        cell = v["cells"][c]
+        assert set(cell) == {"pooled", "ref_only", "test_only", "tripwire"}
         assert cell["pooled"]["all"]["verdict"] in ("hard", "refuted", "unresolved") and "variant_driven" in cell["pooled"]
         assert [set(t) for t in cell["pooled"]["top3"]["samples"]] == [{"id", "carrier"}] * 3
-    assert set(res["Q3"]) >= {"border", "s_B_P", "s_B_T", "sharing", "residual_correlation"}
-    assert res["Q4"]["decision"] in ("D43", "D29")
-    q5 = res["Q5"]
+        assert set(v["Q1"][c]) == {"all", "no_carriers"} and v["R5"][c]["m"] == 35
+    assert set(v["Q3"]) >= {"border", "s_B_P", "s_B_T", "sharing", "residual_correlation"}
+    assert v["Q4"]["decision"] in ("D43", "D29")
+    q5 = v["Q5"]
     assert q5["status"] == "run" and q5["rows"] == k_ref and isinstance(q5["A"], int)
     want = "the idea ends" if q5["A"] >= 8 else ("the 1 % budget is refuted" if q5["A"] >= 5 else "not refuted")
     assert q5["decision"]["decision"] == want and q5["B0_minus_A"] == q5["B0"]["count"] - q5["A"]
-    assert set(res["R6"]["rows"]) == set(k_ref)
+    assert v["B0"]["B0"] == q5["B0"] and v["B0"]["B0_minus_A"] == q5["B0_minus_A"]
+    assert set(v["R6"]["rows"]) == set(k_ref)
     readings = 0
     for c in k_ref:
-        lab = res["R6"]["rows"][c]["label"]
+        lab = v["R6"]["rows"][c]["label"]
         assert lab["report_only"] is True
         for key in ("direction_1", "direction_2", "pooled"):
             assert isinstance(lab[key]["below_0_9"], bool)
             readings += 1
         assert f"S5 R6 {c}: band" in r.stdout
-    gate = res["pass_gate"]["rows"]
+    gate = v["pass_gate"]["rows"]
     assert [g["cell"] for g in gate] == k_ref
     assert all(g["may_touch_pass"] is False and g["reason"] == analysis.U2_REASON for g in gate)
     assert analysis.PASS_SENTENCE in r.stdout
-    hard = res["Q2"]["hard_rows"]
-    assert sorted(res["R8"]) == sorted(hard) and sorted(res["R10"]) == sorted(hard)
-    assert all(set(t) == {"id", "carrier"} for c in hard for t in res["R10"][c]["top10"])
-    assert res["R7"]["status"] == "run" and set(res["R7"]["rows"]) == set(k_ref)
+    hard = v["Q2"]["hard_rows"]
+    assert sorted(v["R8"]) == sorted(hard) and sorted(v["R10"]) == sorted(hard)
+    assert all(set(t) == {"id", "carrier"} for c in hard for t in v["R10"][c]["top10"])
+    assert v["R7"]["status"] == "run" and set(v["R7"]["rows"]) == set(k_ref)
+    s4r = json.loads((chain1.repo / ZN / "s4_results.json").read_text())
+    assert v["R7"] == s4r["R7"], "S5 recomputes R7 from the tables; it must equal the S4 report"
+    first = r.stdout.splitlines()[:3]
+    assert [ln.split(":")[0] for ln in first] == ["S5 status"] * 3 and "exploratory False" in first[0]
     bad, nodes = per_sample_violations(res, {20, 15, 35}, set(ALL_IDS))
     assert bad == [], bad[:10]
-    print(f"ARMS S5 healthy: exit 0 with the cohort table and the BAM directory moved away; {len(blocks)} blocks present; "
-          f"K_ref {k_ref}; A = {q5['A']} ({want}); B0 {q5['B0']['count']}; R6 label readings {readings} "
+    assert nodes > 800
+    print(f"ARMS S5 healthy: exit 0 with the cohort table and the BAM directory moved away; {len(LABELLED_BLOCKS)} labelled "
+          f"blocks present; K_ref {k_ref}; A = {q5['A']} ({want}); B0 {q5['B0']['count']}; R6 label readings {readings} "
           f"({len(k_ref)} rows x 3); PASS gate rows {len(gate)}, all may_touch_pass false with the U2 reason; pooled hard rows "
-          f"{hard}; ends {len(res['ends'])}; per-sample check {nodes} nodes, 0 violations")
+          f"{hard}; ends {len(v['ends'])}; R7 recomputed equals S4's; per-sample check {nodes} nodes, 0 violations")
     assert readings == 3 * len(k_ref) and len(k_ref) >= 1
+
+
+def test_s5_labels_on_every_block(world, chain1, frozen, tmp_path, monkeypatch):
+    """IMPORTANT 1: every block carries exploratory / no_result / verdict_withheld with the right values in (a) the
+    healthy run, (b) a spent run, (c) a run with a dead R3 at S4, (d) a pooled tripwire; a labeller that skips one
+    block is caught by the same check."""
+    outcomes = {}
+    # (a) healthy
+    res_a = json.loads((chain1.repo / ZN / "result.json").read_text())
+    outcomes["healthy"] = label_problems(res_a, False, False, False)
+    # (b) spent: the ledger holds `started` only
+    repo, run = copy_state((chain1.repo, chain1.run), tmp_path / "b")
+    led = repo / lock.LEDGER
+    led.write_text("\n".join(led.read_text().splitlines()[:2]) + "\n")
+    r = s5(world, repo, run)
+    res_b = json.loads((repo / ZN / "result.json").read_text())
+    outcomes["spent"] = label_problems(res_b, True, True, False)
+    assert r.returncode == 2 and res_b["computed"] is True and res_b["summary"].startswith("no verdict moves")
+    assert "S5 (EXPLORATORY)" in r.stdout and stops(r.stdout)[0].startswith("STOP: R9: the ledger is in state 'started'")
+    assert any(x.startswith("R9") for x in res_b["status"]["no_result"])
+    # (c) R3 dead at S4: n_gb x 1.5 for one TEST sample (the dependency is a parameter of the arm)
+    repo, run = copy_state(frozen, tmp_path / "c")
+    with redirect_stdout(io.StringIO()):
+        st4 = analysis.arm_test(ns(repo, run, world.cohort_full),
+                                n_gb_fn=functools.partial(mc.inflated_n_gb, bam_name="XT05.bam", factor=1.5))
+    assert st4 == 2 and lock.ledger_state(repo) == "finished"
+    r = s5(world, repo, run)
+    res_c = json.loads((repo / ZN / "result.json").read_text())
+    outcomes["R3 dead at S4"] = label_problems(res_c, False, True, False)
+    assert r.returncode == 2 and any("R3" in x and "S4" in x for x in res_c["status"]["no_result"])
+    # (d) a pooled tripwire (the pooled cell result doctored in-process: every cell's pooled tripwire fires)
+    repo, run = copy_state((chain1.repo, chain1.run), tmp_path / "d")
+    real_cc = analysis.cell_cohort
+
+    def tripwire_cc(*a, **k):
+        cc = real_cc(*a, **k)
+        cc["all"]["tripwire_fires"] = True
+        return cc
+
+    monkeypatch.setattr(analysis, "cell_cohort", tripwire_cc)
+    with redirect_stdout(io.StringIO()):
+        st5 = analysis.run_s5(ns(repo, run, s5=True))
+    monkeypatch.setattr(analysis, "cell_cohort", real_cc)
+    res_d = json.loads((repo / ZN / "result.json").read_text())
+    outcomes["pooled tripwire"] = label_problems(res_d, False, False, True)
+    assert st5 == 2 and any("pooled" in x for x in res_d["status"]["verdict_withheld"])
+    # the mutant: a labeller that leaves one block (R8) unlabelled; the same check names exactly that block
+    real_label = analysis.label_blocks
+    monkeypatch.setattr(analysis, "label_blocks", lambda blocks, status: {**real_label(blocks, status), "R8": blocks["R8"]})
+    repo, run = copy_state((chain1.repo, chain1.run), tmp_path / "m")
+    with redirect_stdout(io.StringIO()):
+        analysis.run_s5(ns(repo, run, s5=True))
+    res_m = json.loads((repo / ZN / "result.json").read_text())
+    mutant = label_problems(res_m, False, False, False)
+    summary = {k: (len(p), n) for k, (p, n) in outcomes.items()}
+    print(f"ARMS S5 labels: {len(outcomes)} runs x {len(LABELLED_BLOCKS)} blocks checked, (problems, blocks) per run "
+          f"{summary}; mutant skipping R8: problems {mutant[0]}")
+    assert all(p == [] and n == len(LABELLED_BLOCKS) for p, n in outcomes.values()), outcomes
+    assert mutant[0] == ["R8: labels missing"]
+
+
+def test_s5_without_s4_results(world, chain1, tmp_path):
+    """--s5 recomputes the S4 checks and R7 from the tables: a missing s4_results.json is said, and S5 goes on."""
+    repo, run = copy_state((chain1.repo, chain1.run), tmp_path)
+    (repo / ZN / "s4_results.json").unlink()
+    r = s5(world, repo, run)
+    res = json.loads((repo / ZN / "result.json").read_text())
+    want = json.loads((chain1.repo / ZN / "result.json").read_text())
+    same = {b: res[b] == want[b] for b in LABELLED_BLOCKS}
+    print(f"ARMS S5 without s4_results.json: exit {r.returncode}; said {'s4_results.json missing' in r.stdout}; blocks equal "
+          f"to the healthy result {sum(same.values())} of {len(same)}")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "s4_results.json missing" in r.stdout and res["status"]["notes"]
+    assert all(same.values()), same
+
+
+def test_s5_input_mismatch_stops(world, chain1, tmp_path):
+    repo, run = copy_state((chain1.repo, chain1.run), tmp_path / "a")
+    (repo / ZN / "result.json").unlink()
+    with open(run / "tables_test.tsv", "ab") as fh:
+        fh.write(b"# edited\n")
+    r = s5(world, repo, run)
+    st = stops(r.stdout)
+    print(f"ARMS S5 input mismatch: exit {r.returncode}; {st[0][:60] if st else ''!r}; result.json written "
+          f"{(repo / ZN / 'result.json').exists()}")
+    assert r.returncode == 2 and len(st) == 1 and "tables_test.tsv" in st[0] and st[0].startswith("STOP: R9: S5 inputs")
+    assert not (repo / ZN / "result.json").exists()
 
 
 # ---------------------------------------------------------------- determinism
@@ -698,7 +1073,7 @@ def test_determinism_whole_chain(healthy, chain1, chain2):
     print(f"ARMS determinism: {len(out_files)} out-dir files and {len(run_files)} run-dir files compared across two whole "
           f"chains; differing {differ}; ledgers equal with the commit shas masked {l1 == l2} (the shas themselves differ: {heads_differ})")
     assert differ == [] and l1 == l2 and len(l1) == 3
-    assert len(run_files) == (20 + 15 + 15) + 4
+    assert len(run_files) == (20 + 15 + 15) + 5
     assert sorted(p.name for p in chain2.run.iterdir()) == run_files
 
 
@@ -706,64 +1081,25 @@ def test_determinism_whole_chain(healthy, chain1, chain2):
 
 def test_planted_effect_comes_out(world, frozen, tmp_path):
     repo, run = copy_state(frozen, tmp_path)
-    out = _chain(world, repo, run, world.cohort_planted)
+    out = _chain(world, repo, run, world.cohort_planted, binary=world.bins["noise_counts"])  # the S3 binary given explicitly
     assert out.r4.returncode == 0 and out.r5.returncode == 0, out.r4.stdout + out.r4.stderr + out.r5.stdout + out.r5.stderr
     res = json.loads((repo / ZN / "result.json").read_text())
-    k_ref = res["Q5"]["rows"]
+    q5 = res["Q5"]["value"]
+    k_ref = q5["rows"]
     middle = [c for c in k_ref if c in ("B_T", "C_T", "B_P", "C_P", "BC")]
     if middle:
         how = f"Q5 (K_ref {k_ref} holds {middle})"
         alarms = []
-        for d in res["Q5"]["directions"].values():
+        for d in q5["directions"].values():
             alarms += d["alarms"] + d["carrier_alarms"]
         got = sorted(alarms)
     else:
-        hard_middle = [c for c in res["Q2"]["hard_rows"] if c in ("B_T", "C_T", "B_P", "C_P", "BC")]
+        hard_middle = [c for c in res["Q2"]["value"]["hard_rows"] if c in ("B_T", "C_T", "B_P", "C_P", "BC")]
         how = f"R10 (K_ref {k_ref} holds no middle row; pooled hard middle rows {hard_middle})"
-        got = sorted({t["id"] for c in hard_middle for t in res["R10"][c]["top10"][:3]})
+        got = sorted({t["id"] for c in hard_middle for t in res["R10"]["value"][c]["top10"][:3]})
+    s4r = json.loads((repo / ZN / "s4_results.json").read_text())
     print(f"ARMS planted effect: {len(PLANTED)} TEST samples with the D6 locus at half depth over sites 9-73; shown by {how}: "
-          f"{got}; A = {res['Q5'].get('A')}")
+          f"{got}; A = {q5.get('A')}; binary given with --noise-counts, same as S3 {s4r['noise_counts']['same_as_s3']}")
     assert got == sorted(PLANTED)
     assert middle, "the cascade selected no middle row: the planted effect is not checked by Q5 here"
-
-
-def test_s5_input_mismatch_and_exploratory_labels(world, chain1, tmp_path):
-    cases = 0
-    # (a) a table of the run dir changed after S4: a stop, nothing written
-    repo, run = copy_state((chain1.repo, chain1.run), tmp_path / "a")
-    (repo / ZN / "result.json").unlink()
-    with open(run / "tables_test.tsv", "ab") as fh:
-        fh.write(b"# edited\n")
-    r = s5(world, repo, run)
-    st = stops(r.stdout)
-    assert r.returncode == 2 and len(st) == 1 and "tables_test.tsv" in st[0] and st[0].startswith("STOP: R9: S5 inputs")
-    assert not (repo / ZN / "result.json").exists()
-    cases += 1
-    # (b) every input present, but the ledger holds only `started`: computed, exploratory, every verdict field labelled
-    repo, run = copy_state((chain1.repo, chain1.run), tmp_path / "b")
-    led = repo / lock.LEDGER
-    led.write_text("\n".join(led.read_text().splitlines()[:2]) + "\n")
-    r = s5(world, repo, run)
-    res = json.loads((repo / ZN / "result.json").read_text())
-    verdict_dicts, labelled = 0, 0
-
-    def walk(x):
-        nonlocal verdict_dicts, labelled
-        if isinstance(x, dict):
-            if analysis.VERDICT_KEYS & set(x):
-                verdict_dicts += 1
-                labelled += x.get("exploratory") is True
-            for v in x.values():
-                walk(v)
-        elif isinstance(x, list):
-            for v in x:
-                walk(v)
-    walk(res)
-    assert r.returncode == 2 and res["exploratory"] is True and res["computed"] is True
-    assert res["summary"].startswith("no verdict moves") and "S5 (EXPLORATORY)" in r.stdout
-    assert stops(r.stdout)[0].startswith("STOP: R9: the ledger is in state 'started'")
-    assert verdict_dicts == labelled and verdict_dicts > 50
-    cases += 1
-    print(f"ARMS S5 refusals and labels: {cases} cases checked; changed tables_test.tsv stops S5 with nothing written; a ledger "
-          f"without `finished` gives an exploratory result with {labelled} of {verdict_dicts} verdict fields labelled")
-    assert cases == 2
+    assert s4r["noise_counts"] == {"sha256": s4r["noise_counts"]["sha256"], "same_as_s3": True, "source": "--noise-counts"}

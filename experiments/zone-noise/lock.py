@@ -141,7 +141,12 @@ def _write_new(path, data):
 def run_hash_rows(repo):
     """Every row of run_hashes.tsv as [sample, group, file, sha256], validated (header, LF, four non-empty fields, a
     known group, a sha256, no (sample, file) twice)."""
-    p = Path(repo) / RUN_HASHES
+    return parse_run_hashes(Path(repo) / RUN_HASHES)
+
+
+def parse_run_hashes(path):
+    """The parser of run_hash_rows for a run_hashes.tsv at any path (analysis.py writes it into --out-dir)."""
+    p = Path(path)
     if not p.is_file():
         raise LockError(f"{RUN_HASHES} missing")
     raw = p.read_bytes()

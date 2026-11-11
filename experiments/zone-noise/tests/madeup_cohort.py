@@ -227,18 +227,24 @@ def locus_layout(site_file):
     return out
 
 
+ZERO_E_SEGMENTS = (4, 5)  # no read starts in the segments of sites 74-96 at either locus: cell E (83-96) has no voter
+
+
 def write_locus_sample(out_dir, sample, *, layout, seed, q=1.0, depth=1.0, d6_scale=1.0, d7_scale=1.0,
-                       d6_segment_scale=None, mirror=False, sm=None):
+                       d6_segment_scale=None, mirror=False, sm=None, zero_segments=()):
     """Write `<out_dir>/<sample>.bam` (+ `.bai`) with reads over both loci; return the BAM path.
 
     q: the made-up thinning of the sample (native density = density/q); depth: a multiplier of every density;
     d6_scale, d7_scale: multipliers per locus (a positive: d6_scale 0.5; built the other way round: d7_scale 0.5);
     d6_segment_scale: {segment index: multiplier} on the D6 locus only (a planted local D6 deficit);
     mirror: every D6 read gets a D7 twin at the same offset from the nearest site (the D7 locus is not drawn on its
-    own), so D6 and D7 voters of a cell are nearly equal: counts far more regular than counting noise."""
+    own), so D6 and D7 voters of a cell are nearly equal: counts far more regular than counting noise;
+    zero_segments: segment indices with no read at either locus (ZERO_E_SEGMENTS: a sample with zero reads in cell E;
+    a read of segment 3 ends before site 83, and segment 6 starts after site 96)."""
     rng = np.random.default_rng(seed)
     sm = sample if sm is None else sm
     seg_scale = d6_segment_scale or {}
+    zero = set(zero_segments)
     used = set()
     recs = []  # (pos0, name, flag, seq)
 
@@ -254,6 +260,8 @@ def write_locus_sample(out_dir, sample, *, layout, seed, q=1.0, depth=1.0, d6_sc
             continue
         for j, (lo, hi) in enumerate(layout[locus]["bounds"]):
             dens = LOCUS_DENSITY[j] * depth * scale / q * (seg_scale.get(j, 1.0) if locus == "d6" else 1.0)
+            if j in zero:
+                dens = 0.0
             n = int(rng.poisson(dens * (hi - lo)))
             for x in np.sort(rng.integers(lo, hi, size=n)):
                 add(locus, int(x), _hex_name(rng, sample, used))
