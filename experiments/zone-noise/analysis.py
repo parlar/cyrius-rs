@@ -3,8 +3,9 @@
 This module reads the per-sample name sets written by `cyrius-rs/examples/noise_counts.rs` (plan E0), applies the
 hashes, thinning, cells and the cell vote of plan section 6 (E1, E2, E3, E5, split rule) to them, and holds the
 verbatim copy of the frozen H6 `zone_counts_from` (plan A5, M3). It also holds the estimators and the decision rules
-of Q1-Q4 (plan section 2, E7) and the M5 simulation, as pure numpy/scipy functions that open no file.
-Importing it has no side effects.
+of Q1-Q4 (plan section 2, E7) and the M5 simulation, as pure numpy/scipy functions that open no file; and the Q5 cut
+and cross-fit alarm count, the baseline B0 (section 9), the arithmetic of controls R3, R5, R6, R7, R8, R10 (section 8)
+and the PASS gate under "Unresolved at lock" U2. Importing it has no side effects.
 """
 import collections
 import gzip
@@ -636,3 +637,498 @@ def m5_check(n_ref, cohorts=2000, seed=20261113, rule=hard_mask):
         out.append({**band, "u_max": um, "cohorts": int(cohorts), "p_hard": p,
                     "inside": bool(_inside(band["kind"], band["limit"], p))})
     return out
+
+
+# ---------------------------------------------------------------- Q5: the cut (section 2, Q5) and the B0 cut (section 9)
+
+Q5_ALPHA = 0.01            # 1 % per sample, Sidak over k rows
+Q5_DF_FACTOR = 0.3675      # df = 0.3675*(m_fit - 1): the MAD's large-sample efficiency
+Q5_LOC_VAR = 1.57          # location variance 1.57/m_fit: the median's large-sample constant
+Q5_NOT_REFUTED_MAX = 4     # owner: A <= 4 "not refuted"
+Q5_REFUTED_MIN = 5         # owner: A >= 5 "the 1 % budget is refuted"
+Q5_ENDS_MIN = 8            # owner: A >= 8 "the idea ends"
+B0_MARGIN = 4              # section 9: calibration earns its place iff B0 has at least 4 more alarms than A
+
+
+def c_k(m_fit, k):
+    """c_k = t_{0.3675*(m_fit-1)}(1 - p_k/2) * sqrt(1 + 1.57/m_fit), p_k = 1 - 0.99^(1/k). Vectorised over m_fit.
+    Raises ValueError if m_fit < 2 or k < 1."""
+    m = np.asarray(m_fit, dtype=float)
+    kk = np.asarray(k, dtype=float)
+    if not (np.all(m >= 2) and np.all(kk >= 1)):
+        raise ValueError(f"c_k: needs m_fit >= 2 and k >= 1 (got m_fit {m_fit!r}, k {k!r})")
+    p = 1.0 - (1.0 - Q5_ALPHA) ** (1.0 / kk)
+    out = _st.t.ppf(1.0 - p / 2.0, Q5_DF_FACTOR * (m - 1.0)) * np.sqrt(1.0 + Q5_LOC_VAR / m)
+    return float(out) if np.ndim(out) == 0 else out
+
+
+def sidak_normal_cut(k):
+    """The cut of B0: norm.ppf(1 - (1 - 0.99^(1/k))/2)."""
+    if k < 1:
+        raise ValueError(f"sidak_normal_cut: k = {k!r}, needs k >= 1")
+    return float(_st.norm.ppf(1.0 - (1.0 - (1.0 - Q5_ALPHA) ** (1.0 / k)) / 2.0))
+
+
+# ---------------------------------------------------------------- K_ref (section 2, Q5)
+
+def k_ref_rows(z_ref_by_cell, umax_by_cell) -> dict:
+    """K_ref: the rows that are hard by the one-half rule on the reference half alone, in the layout that q2_cascade
+    picks on the reference half alone; row D is D43 (other cells given are ignored). z_ref_by_cell: {cell: z of the REF
+    samples in use (1-D)}; umax_by_cell: {cell: U_max}. Returns {"rows": the ordered K_ref cells (A if hard, the middle
+    rows of the step that hit, D43 if hard), "no_row": rows empty, "layout": the cascade, "verdicts": {cell: one-half
+    verdict}}. It reads no tag, genotype or call."""
+    missing = [c for c in Q2_ROWS if c not in z_ref_by_cell or c not in umax_by_cell]
+    if missing:
+        raise ValueError(f"k_ref_rows: no z or U_max for {missing}")
+    verdicts = {c: one_half_verdict(z_ref_by_cell[c], float(umax_by_cell[c])) for c in Q2_ROWS}
+    layout = q2_cascade({c: verdicts[c]["verdict"] == "hard" for c in Q2_ROWS})
+    rows = list(layout["hard_rows"])
+    return {"rows": rows, "no_row": not rows, "layout": layout, "verdicts": verdicts}
+
+
+# ---------------------------------------------------------------- Q5: the cross-fit alarm count
+
+def crossfit(z, ref_mask, carrier, cut_fn=None) -> dict:
+    """The Q5 cross-fit, vectorised over leading axes. z: (..., k, m), k = K_ref rows, m = samples in use; ref_mask:
+    (m,), True = REF; carrier: (k, m), True where the sample is a VCF carrier of that row's cell.
+
+    Direction 1 fits on REF and scores TEST; direction 2 fits on TEST and scores REF. Per direction and row the fit set
+    is the fit half's non-carriers of that row's cell, (b_ref, s_ref*) = fit_robust(z of the fit set), s_fit = SD
+    (ddof 1) of the same set; m_fit = the smallest fit set among the rows; cut = cut_fn(m_fit, k) (default c_k). A
+    scored sample alarms iff any row has |(z - b_ref)/s_ref*| > cut. A = alarms over both directions among the samples
+    that are non-carriers of every K_ref cell ("in_A"); the alarms of the other samples are counted apart.
+
+    Returns {"directions": [two dicts with direction, fit_sizes, m_fit, cut, b_ref (..., k), s_star (..., k),
+    s_fit (..., k), alarm (..., m; False where not scored), scored (m,)], "in_A" (m,), "A" (...), "carrier_alarms" (...)}.
+    Raises ValueError on non-finite z, wrong shapes, or a fit set with fewer than 2 samples."""
+    z = np.asarray(z, dtype=float)
+    if z.ndim < 2:
+        raise ValueError(f"crossfit: z must be (..., k, m), got shape {z.shape}")
+    k, m = z.shape[-2:]
+    ref = np.asarray(ref_mask, dtype=bool)
+    car = np.asarray(carrier, dtype=bool)
+    if k < 1 or ref.shape != (m,) or car.shape != (k, m):
+        raise ValueError(f"crossfit: z {z.shape}, ref_mask {ref.shape}, carrier {car.shape}: need (..., k, m), (m,), (k, m)")
+    _require_finite("crossfit", z=z)
+    cut_fn = c_k if cut_fn is None else cut_fn
+    in_a = ~car.any(axis=0)
+    lead = z.shape[:-2]
+    directions = []
+    for d, (fit_half, score_half) in ((1, (ref, ~ref)), (2, (~ref, ref))):
+        b = np.empty(lead + (k,))
+        s_star = np.empty(lead + (k,))
+        s_fit = np.empty(lead + (k,))
+        sizes = []
+        for r in range(k):
+            idx = np.flatnonzero(fit_half & ~car[r])
+            if idx.size < 2:
+                raise ValueError(f"crossfit: direction {d}, row {r}: {idx.size} non-carrier(s) in the fit half, needs >= 2")
+            zf = z[..., r, idx]
+            b[..., r], s_star[..., r] = fit_robust(zf)
+            s_fit[..., r] = spread(zf)
+            sizes.append(int(idx.size))
+        m_fit = min(sizes)
+        cut = float(cut_fn(m_fit, k))
+        sc = np.flatnonzero(score_half)
+        zp = (z[..., :, sc] - b[..., None]) / s_star[..., None]
+        alarm = np.zeros(lead + (m,), dtype=bool)
+        alarm[..., sc] = (np.abs(zp) > cut).any(axis=-2)
+        directions.append({"direction": d, "fit_sizes": sizes, "m_fit": m_fit, "cut": cut, "b_ref": b,
+                           "s_star": s_star, "s_fit": s_fit, "alarm": alarm, "scored": score_half.copy()})
+    a_count = sum((dd["alarm"] & in_a).sum(axis=-1) for dd in directions)
+    carrier_alarms = sum((dd["alarm"] & ~in_a).sum(axis=-1) for dd in directions)
+    return {"directions": directions, "in_A": in_a, "A": a_count, "carrier_alarms": carrier_alarms}
+
+
+def q5_decision(a_count) -> dict:
+    """Q5 words from A: <= 4 "not refuted"; >= 5 "the 1 % budget is refuted"; >= 8 "the idea ends" (constants do not
+    carry from person to person)."""
+    a = int(a_count)
+    if a >= Q5_ENDS_MIN:
+        word = "the idea ends"
+    elif a >= Q5_REFUTED_MIN:
+        word = "the 1 % budget is refuted"
+    else:
+        word = "not refuted"
+    return {"A": a, "decision": word, "refuted": a >= Q5_REFUTED_MIN, "ends": a >= Q5_ENDS_MIN}
+
+
+def b0_alarms(z, carrier) -> dict:
+    """Baseline B0 (section 9), vectorised: no fit, b = 0, s = 1, cut = sidak_normal_cut(k), the same rows, one pass over
+    all samples (both halves) that are non-carriers of every K_ref cell. z: (..., k, m); carrier: (k, m).
+    Returns {"cut", "alarm" (..., m; False for samples out), "in_A" (m,), "count" (...)}."""
+    z = np.asarray(z, dtype=float)
+    car = np.asarray(carrier, dtype=bool)
+    if z.ndim < 2 or car.shape != z.shape[-2:]:
+        raise ValueError(f"b0_alarms: z {z.shape}, carrier {car.shape}: need (..., k, m) and (k, m)")
+    _require_finite("b0_alarms", z=z)
+    cut = sidak_normal_cut(z.shape[-2])
+    in_a = ~car.any(axis=0)
+    alarm = (np.abs(z) > cut).any(axis=-2) & in_a
+    return {"cut": cut, "alarm": alarm, "in_A": in_a, "count": alarm.sum(axis=-1)}
+
+
+def calibration_earns_place(b0_count, a_count) -> bool:
+    """Section 9: calibration earns its place iff B0 has at least B0_MARGIN more alarms than A."""
+    return bool(int(b0_count) - int(a_count) >= B0_MARGIN)
+
+
+def _carrier_matrix(rows, ids, carriers_by_cell):
+    missing = [c for c in rows if c not in carriers_by_cell]
+    if missing:
+        raise ValueError(f"no carrier list for K_ref cell(s) {missing} (an empty list must be given explicitly)")
+    return np.array([[i in set(carriers_by_cell[c]) for i in ids] for c in rows], dtype=bool).reshape(len(rows), len(ids))
+
+
+def q5_cohort(k_ref, z_by_cell, ids, ref_mask, carriers_by_cell) -> dict:
+    """Q5 and B0 on one cohort. k_ref: the ordered K_ref cells (k_ref_rows(...)["rows"]); z_by_cell: {cell: z of the
+    samples in use, in the order of ids}; ref_mask: True = REF per sample; carriers_by_cell: {cell: IDs of its VCF
+    carriers} for every K_ref cell. If K_ref is empty, Q5 and B0 are "no row" and not run. Returns a JSON-serialisable
+    dict: per direction the constants per cell, m_fit, cut and the alarms by ID (carriers apart); A and its decision;
+    B0's cut, count and alarms; and whether calibration earns its place."""
+    rows = list(k_ref)
+    if not rows:
+        return {"status": "no row", "Q5": "no row", "B0": "no row", "rows": []}
+    ids = list(ids)
+    if len(set(ids)) != len(ids):
+        raise ValueError("q5_cohort: a sample ID is listed more than once")
+    ref = np.asarray(ref_mask, dtype=bool)
+    z = np.array([np.asarray(z_by_cell[c], dtype=float) for c in rows])
+    if z.shape != (len(rows), len(ids)) or ref.shape != (len(ids),):
+        raise ValueError(f"q5_cohort: z {z.shape}, ref_mask {ref.shape} for {len(rows)} rows and {len(ids)} IDs")
+    car = _carrier_matrix(rows, ids, carriers_by_cell)
+    cf = crossfit(z, ref, car)
+    b0 = b0_alarms(z, car)
+    in_a = cf["in_A"]
+    directions = {}
+    for dd in cf["directions"]:
+        fit_name, scored_name = ("REF", "TEST") if dd["direction"] == 1 else ("TEST", "REF")
+        directions[str(dd["direction"])] = {
+            "fit": fit_name, "scored": scored_name, "m_fit": dd["m_fit"], "cut": dd["cut"],
+            "constants": {c: {"b_ref": float(dd["b_ref"][r]), "s_star": float(dd["s_star"][r]),
+                              "s_fit": float(dd["s_fit"][r]), "fit_size": dd["fit_sizes"][r]}
+                          for r, c in enumerate(rows)},
+            "alarms": [ids[i] for i in np.flatnonzero(dd["alarm"] & in_a)],
+            "carrier_alarms": [ids[i] for i in np.flatnonzero(dd["alarm"] & ~in_a)],
+        }
+    a_count = int(cf["A"])
+    return {
+        "status": "run", "rows": rows, "k": len(rows), "m": len(ids), "m_in_A": int(in_a.sum()),
+        "directions": directions, "A": a_count, "carrier_alarm_count": int(cf["carrier_alarms"]),
+        "decision": q5_decision(a_count),
+        "B0": {"cut": b0["cut"], "count": int(b0["count"]), "alarms": [ids[i] for i in np.flatnonzero(b0["alarm"])]},
+        "calibration_earns_place": calibration_earns_place(int(b0["count"]), a_count),
+    }
+
+
+# ---------------------------------------------------------------- R3: count glue (A4)
+
+R3_MEDIAN_RANGE = (0.88, 1.00)
+R3_RATIO_MAX = 1.00
+R3_SD_MULT = 5.0
+R3_FLOOR = 0.06
+
+
+def r3_check(n_voters, n_gb, is_positive) -> dict:
+    """R3 for one cell and one half: r_i = n_voters_i/n_gb_i. Alive iff the median of r over the PLAIN samples is in
+    [0.88, 1.00], no sample (plain or positive) has r > 1.00, and no PLAIN sample is below that median by more than
+    max(5*sqrt(r(1-r)/n_gb_i), 0.06) (r = the half's plain median, the sample's own n_gb_i). For positives only the
+    clause "not above 1.00" applies. Returns the median, the violations by kind (sample indices) and alive."""
+    nv = np.asarray(n_voters, dtype=float)
+    ng = np.asarray(n_gb, dtype=float)
+    pos = np.asarray(is_positive, dtype=bool)
+    if nv.ndim != 1 or ng.shape != nv.shape or pos.shape != nv.shape:
+        raise ValueError(f"r3_check: n_voters {nv.shape}, n_gb {ng.shape}, is_positive {pos.shape}: need one value per sample")
+    _require_finite("r3_check", n_voters=nv, n_gb=ng)
+    if not np.all(ng > 0):
+        raise ValueError(f"r3_check: {int(np.sum(~(ng > 0)))} sample(s) with n_gb <= 0")
+    plain = ~pos
+    if not plain.any():
+        raise ValueError("r3_check: no plain sample (the median is over the plain samples)")
+    r = nv / ng
+    med = float(np.median(r[plain]))
+    # r(1 - r) is clipped at 0 for a median above 1 (which already fails the median clause)
+    tol = np.maximum(R3_SD_MULT * np.sqrt(max(med * (1.0 - med), 0.0) / ng), R3_FLOOR)
+    above = np.flatnonzero(r > R3_RATIO_MAX).tolist()
+    below = np.flatnonzero(plain & (r < med - tol)).tolist()
+    in_range = bool(R3_MEDIAN_RANGE[0] <= med <= R3_MEDIAN_RANGE[1])
+    return {"median": med, "median_in_range": in_range, "above_1": above, "below_median": below,
+            "alive": in_range and not above and not below, "m_plain": int(plain.sum()), "m_positive": int(pos.sum()),
+            "ratios": r.tolist()}
+
+
+# ---------------------------------------------------------------- R5: within-sample split
+
+R5_TAIL = 0.001
+
+
+def r5_stat(k_a, n_a, k_b, n_b):
+    """(z_w, SD): z_w = (k_a/n_a - k_b/n_b)/sqrt(0.25*(1/n_a + 1/n_b)) per sample, SD (ddof 1) of z_w over the samples
+    (last axis). Raises ValueError if any n_a or n_b <= 0."""
+    k_a, n_a, k_b, n_b = (np.asarray(x, dtype=float) for x in (k_a, n_a, k_b, n_b))
+    if not (np.all(n_a > 0) and np.all(n_b > 0)):
+        raise ValueError("r5_stat: a half of a sample with n <= 0 (or NaN) has no z_w")
+    z_w = (k_a / n_a - k_b / n_b) / np.sqrt(0.25 * (1.0 / n_a + 1.0 / n_b))
+    return z_w, spread(z_w)
+
+
+def r5_band(m):
+    """(lo_m, hi_m) = (sqrt(chi2_(0.001,m-1)/(m-1)), sqrt(chi2_(0.999,m-1)/(m-1)))."""
+    return (float(np.sqrt(_st.chi2.ppf(R5_TAIL, m - 1) / (m - 1))),
+            float(np.sqrt(_st.chi2.ppf(1.0 - R5_TAIL, m - 1) / (m - 1))))
+
+
+def r5_verdict(sd, m) -> dict:
+    """R5 per cell: below lo_m "lower tripwire" (a stop: a look for double counting); above hi_m "within-sample" (a label,
+    no stop); inside "alive"."""
+    _require_finite("r5_verdict", sd=sd)
+    lo, hi = r5_band(m)
+    sd = float(sd)
+    verdict = "lower tripwire" if sd < lo else ("within-sample" if sd > hi else "alive")
+    return {"sd": sd, "m": int(m), "lo": lo, "hi": hi, "verdict": verdict, "stop": verdict == "lower tripwire"}
+
+
+# ---------------------------------------------------------------- R6 / R7: closed-form powers and the Poisson-binomial band
+
+R6_F = 1.0 / 3.0           # f' = 1/3 after the plant
+R6_COUNT_VAR = 0.889       # counting variance 4f'(1 - f'), the constant of the record
+R6_EXCESS_W = 0.593        # excess variance weight after the plant (0.77^2)
+R6_OFFSET_W = 0.23         # offset weight after the plant
+LABEL_PI = 0.9             # "cannot see a deletion" iff mean pi below 0.9
+BAND_FAMILY = 0.95         # per-check level 1 - 0.95^(1/c), c = 3 * K_ref rows
+R7_MAX_FIRE = 2            # R7 (ii): alive iff at most 2 positives fire
+U2_REASON = "Unresolved at lock U2: the R6 label is report only; the owner fixes the reading"
+
+
+def _two_sided_power(mu, sd, cut):
+    """P(|N(mu, sd^2)| > cut)."""
+    return _st.norm.sf((cut - mu) / sd) + _st.norm.cdf((-cut - mu) / sd)
+
+
+def r6_pi(k, n, b_ref, s_star, s_fit, cut):
+    """R6 closed form per planted sample: pi_i = P(|N(mu_i, sd_i^2)| > cut), mu_i = (2f' - 1)*sqrt(n_i')/s* -
+    0.23*b_ref/s*, f' = 1/3, n_i' = n_i - k_i/2 (the sample's own unplanted k and n), sd_i = sqrt(0.889 + 0.593*(s^2 -
+    1))/s*, s = s_fit (SD of z over the fit half's non-carriers of the cell), s* = s_ref*."""
+    k = np.asarray(k, dtype=float)
+    n = np.asarray(n, dtype=float)
+    n_prime = n - k / 2.0
+    var = R6_COUNT_VAR + R6_EXCESS_W * (float(s_fit) ** 2 - 1.0)
+    if not np.all(n_prime > 0) or not var > 0 or not float(s_star) > 0:
+        raise ValueError(f"r6_pi: needs n - k/2 > 0, s* > 0 and 0.889 + 0.593*(s^2 - 1) > 0 (s {s_fit!r}, s* {s_star!r})")
+    mu = (2.0 * R6_F - 1.0) * np.sqrt(n_prime) / s_star - R6_OFFSET_W * b_ref / s_star
+    return _two_sided_power(mu, np.sqrt(var) / s_star, cut)
+
+
+def r7_pi(n, s_star, s_fit, cut, d=0.0):
+    """R7 (i) closed form per positive (no plant): mu_i = (-sqrt(n_i)/3 + d)/s* with d = 0, sd_i = sqrt(0.889 + s^2 -
+    1)/s*, s = s_fit, s* = s_ref*."""
+    n = np.asarray(n, dtype=float)
+    var = R6_COUNT_VAR + float(s_fit) ** 2 - 1.0
+    if not np.all(n > 0) or not var > 0 or not float(s_star) > 0:
+        raise ValueError(f"r7_pi: needs n > 0, s* > 0 and 0.889 + s^2 - 1 > 0 (s {s_fit!r}, s* {s_star!r})")
+    mu = (-np.sqrt(n) / 3.0 + d) / s_star
+    return _two_sided_power(mu, np.sqrt(var) / s_star, cut)
+
+
+def poisson_binomial_pmf(p):
+    """Exact distribution of a sum of independent Bernoulli(p_i) (convolution)."""
+    p = np.asarray(p, dtype=float).ravel()
+    if not (np.all(np.isfinite(p)) and np.all((p >= 0) & (p <= 1))):
+        raise ValueError("poisson_binomial_pmf: every p must be a finite number in [0, 1]")
+    pmf = np.array([1.0])
+    for x in p:
+        pmf = np.convolve(pmf, [1.0 - x, x])
+    return pmf
+
+
+def pb_band(p, level):
+    """(lo, hi): lo = smallest j with P(X <= j) >= level/2, hi = smallest j with P(X <= j) >= 1 - level/2, X the
+    Poisson-binomial sum of p. The last value of the cumulative sum is set to exactly 1 (it is 1 by definition)."""
+    if not 0 < level < 1:
+        raise ValueError(f"pb_band: level {level!r} not in (0, 1)")
+    cdf = np.minimum(np.cumsum(poisson_binomial_pmf(p)), 1.0)
+    cdf[-1] = 1.0
+    return int(np.argmax(cdf >= level / 2.0)), int(np.argmax(cdf >= 1.0 - level / 2.0))
+
+
+def band_level(n_rows):
+    """Per-check level of R6 / R7 (i): 1 - 0.95^(1/c), c = 3 * (number of K_ref rows)."""
+    if n_rows < 1:
+        raise ValueError(f"band_level: {n_rows!r} K_ref rows, needs >= 1")
+    return float(1.0 - BAND_FAMILY ** (1.0 / (3 * n_rows)))
+
+
+def r6_direction(k_plant, n_plant, k, n, b_ref, s_star, s_fit, cut, level) -> dict:
+    """R6 for one K_ref row and one direction: every plain sample in use of the scored half, planted. Planted z =
+    z_score(k_plant, n_plant), z' = (z - b_ref)/s_ref* with the fit half's constants of the row; flags = scored samples
+    with |z'| > cut (the direction's cut). Band [lo, hi] = pb_band(r6_pi(...), level); alive iff lo <= flags <= hi."""
+    z_plant = z_score(k_plant, n_plant)
+    _require_finite("r6_direction", z_plant=z_plant, b_ref=b_ref, s_star=s_star, s_fit=s_fit)
+    zp = (z_plant - b_ref) / s_star
+    flags = int(np.sum(np.abs(zp) > cut))
+    pi = r6_pi(k, n, b_ref, s_star, s_fit, cut)
+    lo, hi = pb_band(pi, level)
+    return {"n_scored": int(np.size(z_plant)), "flags": flags, "lo": lo, "hi": hi, "alive": bool(lo <= flags <= hi),
+            "mean_pi": float(np.mean(pi)), "pi": pi.tolist(), "cut": float(cut), "level": float(level)}
+
+
+def r6_cohort(q5, tables_by_cell, ids, ref_mask) -> dict:
+    """R6 for every K_ref row and both directions (TEST plants with the REF constants of direction 1, REF plants with
+    the TEST constants of direction 2). q5: the result of q5_cohort; tables_by_cell: {cell: {"k", "n", "k_plant",
+    "n_plant"}, one value per sample in the order of ids}. A row is dead if either direction is outside its band.
+    The label "cannot see a deletion" is REPORT ONLY (U2): the mean pi and "below 0.9" under each reading (direction 1,
+    direction 2, one mean over all planted samples of the row); no decision is taken from it. K_ref empty: "no row"."""
+    if q5.get("status") != "run":
+        return {"status": "no row"}
+    ids = list(ids)
+    ref = np.asarray(ref_mask, dtype=bool)
+    if ref.shape != (len(ids),):
+        raise ValueError(f"r6_cohort: ref_mask {ref.shape} for {len(ids)} IDs")
+    level = band_level(len(q5["rows"]))
+    rows = {}
+    for cell in q5["rows"]:
+        t = {key: np.asarray(tables_by_cell[cell][key], dtype=float) for key in ("k", "n", "k_plant", "n_plant")}
+        if any(a.shape != (len(ids),) for a in t.values()):
+            raise ValueError(f"r6_cohort: the tables of {cell} need one value per sample")
+        dirs = {}
+        for d, scored in (("1", ~ref), ("2", ref)):
+            dq = q5["directions"][d]
+            c = dq["constants"][cell]
+            dirs[d] = r6_direction(t["k_plant"][scored], t["n_plant"][scored], t["k"][scored], t["n"][scored],
+                                   c["b_ref"], c["s_star"], c["s_fit"], dq["cut"], level)
+        pooled = float(np.mean(dirs["1"]["pi"] + dirs["2"]["pi"]))
+        label = {"report_only": True}
+        for key, mean_pi in (("direction_1", dirs["1"]["mean_pi"]), ("direction_2", dirs["2"]["mean_pi"]),
+                             ("pooled", pooled)):
+            label[key] = {"mean_pi": mean_pi, "below_0_9": bool(mean_pi < LABEL_PI)}
+        rows[cell] = {"directions": dirs, "alive": bool(dirs["1"]["alive"] and dirs["2"]["alive"]), "label": label}
+    return {"status": "run", "level": level, "rows": rows}
+
+
+def r7_cohort(q5, pos_tables_by_cell, pos_ids) -> dict:
+    """R7 on the positives (N = 3, f = 1/3), scored with the REF constants and cut (direction 1 of q5).
+    (i) wrong claim "plain": z = z_score(k, n), z' = (z - b_ref)/s_ref*, flags per row; band from r7_pi with the same
+    rule and level as R6; label "cannot see a deletion" iff mean pi < 0.9 (reported); the minimum over the positives of
+    |z'|/cut; how many positives are flagged by at least one K_ref row.
+    (ii) right claim: z_c = (3k - n)/sqrt(2n), divided by s_ref*, b = 0, the same cut; a positive fires iff any K_ref
+    row has |z_c/s_ref*| > cut; alive iff at most 2 fire. pos_tables_by_cell: {cell: {"k", "n"}, one value per
+    positive in the order of pos_ids}. K_ref empty: "no row"."""
+    if q5.get("status") != "run":
+        return {"status": "no row"}
+    pos_ids = list(pos_ids)
+    d1 = q5["directions"]["1"]
+    cut = d1["cut"]
+    level = band_level(len(q5["rows"]))
+    flagged_any = np.zeros(len(pos_ids), dtype=bool)
+    fires = np.zeros(len(pos_ids), dtype=bool)
+    rows = {}
+    for cell in q5["rows"]:
+        k = np.asarray(pos_tables_by_cell[cell]["k"], dtype=float)
+        n = np.asarray(pos_tables_by_cell[cell]["n"], dtype=float)
+        if k.shape != (len(pos_ids),) or n.shape != k.shape:
+            raise ValueError(f"r7_cohort: the tables of {cell} need one value per positive")
+        c = d1["constants"][cell]
+        z = z_score(k, n)
+        _require_finite("r7_cohort", z=z)
+        zp = (z - c["b_ref"]) / c["s_star"]
+        flagged = np.abs(zp) > cut
+        flagged_any |= flagged
+        pi = r7_pi(n, c["s_star"], c["s_fit"], cut)
+        lo, hi = pb_band(pi, level)
+        flags = int(flagged.sum())
+        mean_pi = float(np.mean(pi))
+        zc = (3.0 * k - n) / np.sqrt(2.0 * n) / c["s_star"]
+        fires |= np.abs(zc) > cut
+        rows[cell] = {"flags": flags, "lo": lo, "hi": hi, "alive": bool(lo <= flags <= hi), "mean_pi": mean_pi,
+                      "expected_misses": float(np.sum(1.0 - pi)), "label_cannot_see_deletion": bool(mean_pi < LABEL_PI),
+                      "min_ratio": float(np.min(np.abs(zp)) / cut)}
+    n_fire = int(fires.sum())
+    return {"status": "run", "level": level, "cut": cut, "rows": rows,
+            "n_flagged_any_row": int(flagged_any.sum()), "n_positives": len(pos_ids),
+            "right_claim": {"n_fire": n_fire, "fired": [pos_ids[i] for i in np.flatnonzero(fires)],
+                            "alive": n_fire <= R7_MAX_FIRE}}
+
+
+# ---------------------------------------------------------------- R8: spread scales with n
+
+R8_SE_MULT = 3.0
+
+
+def _var_leave_one_out(z):
+    """Variance (ddof 1) of the samples without i, for every i (last axis)."""
+    m = z.shape[-1]
+    d = z - z.mean(axis=-1, keepdims=True)
+    ss = (d * d).sum(axis=-1, keepdims=True)
+    return (ss - d * d * m / (m - 1)) / (m - 2)
+
+
+def r8_check(z30, n30, z_nat, n_nat) -> dict:
+    """R8 for one row: d = (s30^2 - 1)/n_bar30 - (s_nat^2 - 1)/n_bar_nat (the same samples in both arms), paired
+    delete-one jackknife SE of d (sample i left out of both arms); alive iff |d| <= 3*SE_jk."""
+    arrays = [np.asarray(x, dtype=float) for x in (z30, n30, z_nat, n_nat)]
+    if any(a.ndim != 1 or a.shape != arrays[0].shape for a in arrays):
+        raise ValueError("r8_check: z30, n30, z_nat, n_nat need one value per sample (the same samples)")
+    z30, n30, z_nat, n_nat = arrays
+    _require_finite("r8_check", z30=z30, n30=n30, z_nat=z_nat, n_nat=n_nat)
+    m = z30.size
+    if m < 3:
+        raise ValueError(f"r8_check: needs m >= 3 samples (got {m})")
+    d = (z30.var(ddof=1) - 1.0) / n30.mean() - (z_nat.var(ddof=1) - 1.0) / n_nat.mean()
+    nb30 = (n30.sum() - n30) / (m - 1)
+    nbnat = (n_nat.sum() - n_nat) / (m - 1)
+    d_i = (_var_leave_one_out(z30) - 1.0) / nb30 - (_var_leave_one_out(z_nat) - 1.0) / nbnat
+    se = float(_jackknife_se(d_i))
+    return {"d": float(d), "se_jk": se, "m": int(m), "alive": bool(abs(d) <= R8_SE_MULT * se)}
+
+
+# ---------------------------------------------------------------- R10: leave-out
+
+def r10_leave_out(z, carrier, ids=None) -> dict:
+    """R10 for one row (1-D z, b = mean): s with the top 1 and with the top 3 samples (largest |z - b|, ties: lower
+    index first) left out; the 10 largest |z - b| with sample index, ID and carrier mark; the top-3 share and its flag
+    (above 0.21: a flag, no veto)."""
+    z = np.asarray(z, dtype=float)
+    car = np.asarray(carrier, dtype=bool)
+    if z.ndim != 1 or car.shape != z.shape or (ids is not None and len(ids) != z.size):
+        raise ValueError("r10_leave_out: z, carrier (and ids) need one value per sample")
+    _require_finite("r10_leave_out", z=z)
+    if z.size < 5:
+        raise ValueError(f"r10_leave_out: needs m >= 5 (s with 3 samples out needs 2 left), got {z.size}")
+    dev = np.abs(z - offset(z))
+    order = np.argsort(-dev, kind="stable")
+    share, _ = top3_share(z)
+    return {
+        "s": float(spread(z)),
+        "s_top1_out": float(spread(np.delete(z, order[:1]))),
+        "s_top3_out": float(spread(np.delete(z, order[:3]))),
+        "top10": [{"index": int(i), "id": None if ids is None else ids[i], "abs_dev": float(dev[i]),
+                   "carrier": bool(car[i])} for i in order[:10]],
+        "top3_share": float(share), "top3_flag": bool(share > TOP3_FLAG),
+    }
+
+
+# ---------------------------------------------------------------- the PASS gate (section 2 Q5, with U2)
+
+def pass_gate(k_ref, final_hard, q5, r6, r7, q4_decision) -> dict:
+    """Per K_ref row, each condition of the gate of Q5: in K_ref, hard in the final verdict, A <= 4, R6 band alive in
+    both directions, R7 (i) band alive, the R7 label, the three R6 label readings, D row display-only if Q4 ended in
+    D29. may_touch_pass is False for every row (U2: the R6 label is report only; the owner fixes the reading); this
+    record has no path that returns True. K_ref empty: "no row"."""
+    rows = []
+    for cell in k_ref:
+        r6row = r6["rows"][cell]
+        r7row = r7["rows"][cell]
+        cond = {
+            "in_k_ref": True,
+            "hard_final": bool(final_hard[cell]),
+            "A_le_4": bool(q5["A"] <= Q5_NOT_REFUTED_MAX),
+            "r6_band_alive_direction_1": bool(r6row["directions"]["1"]["alive"]),
+            "r6_band_alive_direction_2": bool(r6row["directions"]["2"]["alive"]),
+            "r7_i_band_alive": bool(r7row["alive"]),
+            "r7_label_cannot_see_deletion": bool(r7row["label_cannot_see_deletion"]),
+            "d_row_display_only": cell == "D43" and q4_decision == "D29",
+        }
+        for key in ("direction_1", "direction_2", "pooled"):
+            cond[f"r6_label_{key}_below_0_9"] = bool(r6row["label"][key]["below_0_9"])
+        rows.append({"cell": cell, "conditions": cond, "may_touch_pass": False, "reason": U2_REASON})
+    return {"status": "run" if rows else "no row", "rows": rows}
