@@ -2,6 +2,7 @@
 
 Every test prints a line starting `GB ` with the number of cases it checked and asserts that number.
 """
+import ast
 import collections
 import csv
 import json
@@ -201,6 +202,45 @@ def test_read_groups_dup_fraction_window_names(tmp_path):
     assert wn == exp_wn and len(wn) > 0
 
 
+def test_read_groups_without_sm_mismatch(tmp_path):
+    """A2 (i) "`@RG SM` = sample ID for all": an `@RG` line without SM, and a BAM with no `@RG` line, are mismatches."""
+    s_none = mc.write_sample(tmp_path, "RN1", site_file=SITE_FILE, bed=BED, seed=20261140, depth=1, site_depth=1, read_groups=[])
+    s_nosm = mc.write_sample(tmp_path, "RN2", site_file=SITE_FILE, bed=BED, seed=20261141, depth=1, site_depth=1,
+                             read_groups=[{"ID": "rg1", "SM": "RN2"}, {"ID": "rg2", "PL": "ILLUMINA"}])
+    s_ok = mc.write_sample(tmp_path, "RN3", site_file=SITE_FILE, bed=BED, seed=20261142, depth=1, site_depth=1)
+    sm = {"RN1": gene_blind.read_group_samples(s_none["bam"]), "RN2": gene_blind.read_group_samples(s_nosm["bam"]),
+          "RN3": gene_blind.read_group_samples(s_ok["bam"])}
+    sm_in, site, win, nat = _a2_inputs()
+    r = gene_blind.a2_check(sm, {k: v for k, v in zip(sm, site.values())}, {k: v for k, v in zip(sm, win.values())},
+                            {k: v for k, v in zip(sm, nat.values())})
+    print(f"GB read groups without SM: {len(sm)} BAMs; SM sets {sm}; A2 mismatching {r['sm']['mismatching']}; stop {r['stop']}")
+    assert len(sm) == 3
+    assert sm["RN1"] == set() and sm["RN3"] == {"RN3"}
+    assert "RN2" in sm["RN2"] and len(sm["RN2"]) == 2
+    assert r["sm"]["mismatching"] == ["RN1", "RN2"]
+    assert r["stop"] == ["@RG SM differs from the sample ID in 2 of 3 BAMs"]
+    json.dumps(r, sort_keys=True)  # the result stays writable to s2a_checks.json
+
+
+def test_duplicate_fraction_no_record_is_none(tmp_path):
+    """A report-only quantity never aborts the run: no primary record in the window gives None; A8 skips it with a count."""
+    s = mc.write_sample(tmp_path, "DF1", site_file=SITE_FILE, bed=BED, seed=20261143, depth=1, site_depth=1,
+                        extra_records=[{"name": "sec1", "pos0": 1500, "cigar": "100M", "flag": 0x100}])
+    empty = gene_blind.duplicate_fraction(s["bam"], "chr22", 1000, 2000)
+    half = {"r1": "REF", "r2": "REF", "r3": "REF", "t1": "TEST", "t2": "TEST", "t3": "TEST"}
+    dup = {"r1": None, "r2": 0.1, "r3": 0.2, "t1": None, "t2": None, "t3": None}
+    res = gene_blind.a8_report(half, {s_: 30.0 + j for j, s_ in enumerate(half)}, dup, {s_: {c: 100 for c in analysis.CELL_ORDER} for s_ in half})
+    q = res["quantities"]["dup_fraction"]
+    lines = gene_blind.a8_lines(res)
+    dup_line = [ln for ln in lines if "dup_fraction" in ln]
+    print(f"GB dup fraction without a record: value {empty}; A8 over 6 samples, skipped {q['skipped']}; {dup_line}")
+    assert empty is None
+    assert q["skipped"] == 4 and q["median_ref"] == 0.15000000000000002 and q["median_test"] is None and q["within_2se"] is None
+    assert res["quantities"]["D_s"]["skipped"] == 0
+    assert "stop" not in res
+    assert len(dup_line) == 1 and "4 sample(s) without a value skipped" in dup_line[0]
+
+
 # ---------------------------------------------------------------- caller JSON
 
 def test_total_cn_raw(tmp_path, monkeypatch):
@@ -218,19 +258,35 @@ def test_total_cn_raw(tmp_path, monkeypatch):
     other_mut = [k for k in parsed_mut if k != "S1"] + [k for k in parsed_mut.get("S1", {}) if k != "Total_CN_raw"]
     mc.write_json(tmp_path / "b.json", "S1", mc.MISSING)
     mc.write_json(tmp_path / "c.json", "S1", None)
-    mc.write_json(tmp_path / "d.json", "S1", "4.1")
     nones = [gene_blind.total_cn_raw(str(tmp_path / "b.json"), "S1"), gene_blind.total_cn_raw(str(tmp_path / "c.json"), "S1"),
              gene_blind.total_cn_raw(str(p), "S9")]
-    n_cases = 1 + len(nones) + 1  # the value, three None cases, the non-number
-    with pytest.raises(ValueError):
-        gene_blind.total_cn_raw(str(tmp_path / "d.json"), "S1")
-    print(f"GB total_cn_raw: {n_cases} cases on 4 JSONs; value {got}; None for missing key / null / missing sample: {nones}; "
+    n_cases = 1 + len(nones)  # the value, three None cases (non-numbers: test_total_cn_raw_not_a_finite_number)
+    print(f"GB total_cn_raw: {n_cases} cases on 3 JSONs; value {got}; None for missing key / null / missing sample: {nones}; "
           f"parsed object {parsed}, other keys held: {len(other_keys)}; mutant hook holds {len(other_mut)} other keys")
-    assert n_cases == 5
+    assert n_cases == 4
     assert got == 4.12
     assert nones == [None, None, None]
     assert parsed == {"S1": {"Total_CN_raw": 4.12}} and other_keys == []
     assert "d67_snp_raw" in other_mut and "other_sample" in other_mut
+
+
+def test_total_cn_raw_not_a_finite_number(tmp_path):
+    """A non-finite (NaN, Infinity, an overflowing literal) or non-numeric Total_CN_raw gives None, so A1 sets the sample
+    aside instead of the run crashing after all the work."""
+    cases = {"nan": float("nan"), "inf": float("inf"), "-inf": float("-inf"), "string": "4.1", "bool": True}
+    paths = {}
+    for k, v in cases.items():
+        paths[k] = tmp_path / f"{k.replace('-', 'm')}.json"
+        mc.write_json(paths[k], "S1", v)
+    paths["1e400"] = tmp_path / "big.json"
+    paths["1e400"].write_text('{"S1": {"Total_CN_raw": 1e400, "d67_snp_raw": [0.5]}}\n')
+    assert "NaN" in paths["nan"].read_text() and "-Infinity" in paths["-inf"].read_text()
+    got = {k: gene_blind.total_cn_raw(str(p), "S1") for k, p in paths.items()}
+    a1 = gene_blind.a1_check({k: v for k, v in got.items()}, {f"q{j:02d}": 3.0 for j in range(15)})
+    print(f"GB total_cn_raw not a finite number: {len(got)} JSONs; values {got}; A1 set aside {a1['plain']['n_set_aside']} of {a1['plain']['checked']}")
+    assert len(got) == 6
+    assert all(v is None for v in got.values())
+    assert a1["plain"]["n_set_aside"] == 6 and a1["plain"]["passing"] == []
 
 
 # ---------------------------------------------------------------- A1
@@ -329,6 +385,30 @@ def test_a2_stops():
     assert out["cv09"]["stop"] == ["native n_gb CV across 3 plain samples outside [0.10, 0.25] in cell(s) D29"]
     assert out["cv26"]["stop"] == ["native n_gb CV across 3 plain samples outside [0.10, 0.25] in cell(s) B_T"]
     assert out["cv09"]["cv"]["D29"]["cv"] == 0.09 and out["cv26"]["cv"]["B_T"]["cv"] == 0.26
+
+
+def test_a2_empty_name_sets_stop():
+    """A2 (ii) cannot pass on nothing: a sample with no name in the read-name window (for example a wrong --name-window),
+    or with no name at the 234 site windows, is a stop that names how many such samples there are."""
+    out = {}
+    sm, site, win, nat = _a2_inputs()
+    win["s2"] = set()
+    out["win1"] = gene_blind.a2_check(sm, site, win, nat)
+    sm, site, win, nat = _a2_inputs()
+    win = {s: set() for s in win}
+    out["win_all"] = gene_blind.a2_check(sm, site, win, nat)
+    sm, site, win, nat = _a2_inputs()
+    site["s3"] = set()
+    out["site1"] = gene_blind.a2_check(sm, site, win, nat)
+    lines = gene_blind.a2_lines(out["win_all"])
+    print(f"GB A2 empty name sets: {len(out)} cohorts of 3; " + "; ".join(f"{k}: {v['stop']}" for k, v in out.items()) + f"; {lines[2]}")
+    assert len(out) == 3
+    assert out["win1"]["stop"] == ["1 sample(s) with no read name in the read-name window"]
+    assert out["win1"]["names_window"]["samples_without_names"] == 1 and out["win1"]["names_sites"]["samples_without_names"] == 0
+    assert out["win_all"]["stop"] == ["3 sample(s) with no read name in the read-name window"]
+    assert out["site1"]["stop"] == ["1 sample(s) with no read name at the 234 site windows"]
+    assert out["site1"]["names_sites"]["samples_without_names"] == 1
+    assert "without names 3" in lines[2]
 
 
 # ---------------------------------------------------------------- A3
@@ -558,11 +638,87 @@ def test_s2a_input_errors(cohort, tmp_path):
     assert "P03" in cases["missing sample"][0].stderr and "index" in cases["missing index"][0].stderr
 
 
+def _inputs_with_json(cohort, dirpath, sample, json_text):
+    """A copy of the cohort inputs in which `sample`'s caller JSON is a new file holding `json_text`."""
+    dirpath.mkdir()
+    for f in ("split.tsv", "positives.tsv"):
+        (dirpath / f).write_bytes((cohort["in"] / f).read_bytes())
+    js = dirpath / f"{sample}.json"
+    js.write_text(json_text)
+    old = cohort["info"][sample]["json"]
+    lines = (cohort["in"] / "cohort.tsv").read_text().splitlines(keepends=True)
+    (dirpath / "cohort.tsv").write_text("".join(ln.replace(old, str(js)) if ln.startswith(f"{sample}\t") else ln for ln in lines))
+    return dirpath
+
+
+def test_s2a_empty_name_window_stops(cohort, tmp_path):
+    """A wrong --name-window (no read in it) must not switch off half of A2 (ii): exit 2 with the A2 stop."""
+    out = tmp_path / "out"
+    r = run_s2a(cohort["in"], out, jobs=3, extra=["--name-window", "chr22:1000-2000"])
+    stops = [ln for ln in r.stdout.splitlines() if ln.startswith("STOP:")]
+    print(f"GB S2a empty name window: exit {r.returncode}; {stops}")
+    assert r.returncode == 2, r.stderr
+    assert stops == ["STOP: A2: 22 sample(s) with no read name in the read-name window"]
+    assert all((out / name).is_file() for name in OUT_FILES)
+
+
+def test_s2a_dup_window_without_records_and_nan_json(cohort, tmp_path):
+    """No primary record in the dup window: dup_fraction NA in gb_s2a.tsv, skipped with a count by A8, no stop.
+    A NaN Total_CN_raw: the sample is set aside by A1 with a reason, the run goes on."""
+    inputs = _inputs_with_json(cohort, tmp_path / "in", "P01", '{"P01": {"Total_CN_raw": NaN, "d67_snp_raw": [0.5]}}\n')
+    out = tmp_path / "out"
+    r = run_s2a(inputs, out, jobs=3, extra=["--dup-window", "chr22:1000-2000"])
+    rows = list(csv.DictReader(open(out / "gb_s2a.tsv", newline=""), delimiter="\t")) if (out / "gb_s2a.tsv").is_file() else []
+    use = {u["sample"]: u for u in csv.DictReader(open(out / "in_use.tsv", newline=""), delimiter="\t")} if (out / "in_use.tsv").is_file() else {}
+    dup_line = [ln for ln in r.stdout.splitlines() if "dup_fraction" in ln]
+    print(f"GB S2a dup window without records + NaN JSON: exit {r.returncode}; {len(rows)} rows, dup_fraction NA in "
+          f"{sum(1 for x in rows if x['dup_fraction'] == 'NA')}; P01 {use.get('P01')}; {dup_line}")
+    assert r.returncode == 0, r.stderr + r.stdout
+    assert len(rows) == 22 and all(x["dup_fraction"] == "NA" for x in rows)
+    assert use["P01"]["in_use"] == "0" and use["P01"]["reason"] == "A1: Total_CN_raw missing, null, not a number or not finite"
+    assert len(dup_line) == 1 and "5 sample(s) without a value skipped" in dup_line[0]
+    checks = json.loads((out / "s2a_checks.json").read_text())
+    assert checks["A8"]["quantities"]["dup_fraction"]["skipped"] == 5 and checks["A1"]["plain"]["set_aside"] == ["P01", "P07"]
+
+
+def test_s2a_worker_error_names_sample(cohort, tmp_path):
+    """An error inside the per-sample work names the sample and the BAM's basename (not its full path); exit 1."""
+    inputs = _inputs_with_json(cohort, tmp_path / "in", "Q03", "{not json\n")
+    out = tmp_path / "out"
+    r = run_s2a(inputs, out, jobs=3)
+    bam_dir = str(Path(cohort["info"]["Q03"]["bam"]).parent)
+    print(f"GB S2a worker error: exit {r.returncode}; stderr {r.stderr.strip()!r}")
+    assert r.returncode == 1
+    assert "ERROR" in r.stderr and "sample Q03" in r.stderr and "Q03.bam" in r.stderr
+    assert bam_dir not in r.stderr
+    assert not out.exists() or not any(out.iterdir())
+
+
+def test_s2a_out_dir_is_a_file(cohort, tmp_path):
+    """--out-dir that is a regular file is refused before any BAM work (the broken Q03 JSON is never reached); exit 1."""
+    inputs = _inputs_with_json(cohort, tmp_path / "in", "Q03", "{not json\n")
+    f = tmp_path / "out_file"
+    f.write_text("keep me\n")
+    r = run_s2a(inputs, f, jobs=3)
+    print(f"GB S2a out dir is a file: exit {r.returncode}; stderr {r.stderr.strip()!r}")
+    assert r.returncode == 1
+    assert "ERROR" in r.stderr and "is not a directory" in r.stderr
+    assert "Q03" not in r.stderr  # refused up front, before the per-sample work
+    assert f.read_text() == "keep me\n"
+
+
 # ---------------------------------------------------------------- the gene-blind rule, on the source text
 
 FORBIDDEN = ("query_sequence", "query_alignment_sequence", "get_forward_sequence", "query_qualities", "seq", "qual",
              "query_alignment_qualities", "get_forward_qualities", "get_query_sequences", "get_query_qualities",
-             "get_reference_sequence", "with_seq", "FastaFile", "faidx")
+             "get_reference_sequence", "with_seq", "FastaFile", "faidx",
+             # pysam 0.23 AlignedSegment aliases and accessors that read bases, qualities or tags
+             "query", "qqual", "tags", "get_tag", "get_tags", "set_tag", "has_tag", "opt", "to_string", "tostring",
+             "get_aligned_pairs")
+MUTANT_LINES = ("x = r.query_sequence", "y = getattr(r, 'qual')", "a = r.query", "b = r.qqual", "c = r.tags", "d = r.get_tag('NM')",
+                "e = r.get_tags()", "r.set_tag('XX', 1)", "f = r.has_tag('MD')", "g = r.opt('NM')", "h = r.to_string()",
+                "i = r.tostring()", "j = r.query_alignment_qualities", "k = r.get_reference_sequence()",
+                "m = r.get_aligned_pairs(with_seq=True)")
 
 
 def lint_hits(text):
@@ -570,11 +726,62 @@ def lint_hits(text):
 
 
 def test_source_reads_no_base():
+    """The text of gene_blind.py (code, comments and strings) holds none of the FORBIDDEN names as a whole word, so
+    `query_name` and `query_position` stay legal while `query` is not.
+
+    Out of this lint's reach: printing a record or pileup object (`str(r)`, `repr(r)`, an f-string `{r}`) would write its
+    bases and qualities without naming any attribute; a regex cannot tell a record from a float. The second guard,
+    test_source_attribute_allow_list, bounds the attributes the module accesses; neither guard sees a record formatted
+    as a whole."""
     text = GENE_BLIND.read_text()
     hits = lint_hits(text)
-    mutant = lint_hits(text + "\nx = r.query_sequence\ny = getattr(r, 'qual')\n")
+    mutant = lint_hits(text + "\n" + "\n".join(MUTANT_LINES) + "\n")
+    mutant_words = sorted(w for w, _ in mutant)
     print(f"GB source lint: {len(FORBIDDEN)} forbidden names checked over {len(text.splitlines())} lines of gene_blind.py: "
-          f"{len(hits)} hits; mutant text: {len(mutant)} hits")
+          f"{len(hits)} hits; mutant text ({len(MUTANT_LINES)} lines): {len(mutant)} hits {mutant_words}")
     assert len(text.splitlines()) > 100
     assert hits == []
-    assert sorted(w for w, _ in mutant) == ["qual", "query_sequence"]
+    assert mutant_words == sorted(["query_sequence", "qual", "query", "qqual", "tags", "get_tag", "get_tags", "set_tag", "has_tag",
+                                   "opt", "to_string", "tostring", "query_alignment_qualities", "get_reference_sequence",
+                                   "get_aligned_pairs", "with_seq"])
+    assert lint_hits("r.query_name r.query_position min_base_quality") == []
+
+
+# Every attribute name gene_blind.py may access. pysam record / pileup / file attributes first, then the standard library
+# and the module's own (argparse namespace fields, analysis.py names).
+ALLOWED_ATTRS = frozenset({
+    # pysam: AlignmentFile, PileupColumn, PileupRead, AlignedSegment (flags and name only), header
+    "AlignmentFile", "fetch", "pileup", "references", "header", "to_dict", "reference_pos", "pileups", "alignment",
+    "is_del", "is_refskip", "query_position", "query_name", "is_secondary", "is_supplementary", "is_duplicate", "is_unmapped",
+    # analysis.py
+    "CELLS", "CELL_ORDER", "N_SITES", "keep",
+    # argparse namespace of the s2a command
+    "cohort", "split", "positives", "site_file", "bed", "out_dir", "jobs", "dup_window", "name_window", "force",
+    # standard library and builtin types
+    "ArgumentParser", "add_argument", "add_parser", "add_subparsers", "parse_args", "print_usage", "exit",
+    "Counter", "defaultdict", "futures", "ProcessPoolExecutor", "map", "get_context", "DictReader", "dumps", "load",
+    "isfinite", "sqrt", "path", "isdir", "isfile", "exists", "basename", "join", "listdir", "makedirs",
+    "median", "fmean", "stdev", "run", "returncode", "stdout", "stderr", "write", "flush", "TemporaryDirectory",
+    "add", "append", "update", "union", "get", "items", "keys", "values", "endswith", "startswith", "partition",
+    "rpartition", "replace", "rstrip", "strip", "splitlines", "__name__",
+})
+
+
+def attribute_names(text):
+    return {n.attr for n in ast.walk(ast.parse(text)) if isinstance(n, ast.Attribute)}
+
+
+def test_source_attribute_allow_list():
+    """Positive guard: every attribute name accessed anywhere in gene_blind.py (parsed with ast) is in ALLOWED_ATTRS, so a
+    new access such as `r.query_sequence` or `r.get_tag(...)` fails here even if it is missing from FORBIDDEN."""
+    text = GENE_BLIND.read_text()
+    used = attribute_names(text)
+    outside = sorted(used - ALLOWED_ATTRS)
+    mutant = sorted(attribute_names(text + "\ndef _mutant(r, pr):\n    return r.query_sequence, pr.alignment.get_tag('NM')\n") - ALLOWED_ATTRS)
+    pysam_used = {"query_name", "query_position", "is_del", "is_refskip", "is_secondary", "is_supplementary", "is_duplicate",
+                  "is_unmapped", "alignment", "pileups", "reference_pos", "references", "header"}
+    print(f"GB source attribute allow-list: {len(used)} attribute names used in gene_blind.py, {len(ALLOWED_ATTRS)} allowed; "
+          f"outside {outside}; mutant source outside {mutant}")
+    assert len(used) > 50 and pysam_used <= used  # the parse saw the module's real accesses
+    assert outside == []
+    assert mutant == ["get_tag", "query_sequence"]

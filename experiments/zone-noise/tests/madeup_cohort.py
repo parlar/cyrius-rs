@@ -81,8 +81,10 @@ def write_json(path, sample, total_cn_raw):
 
 def write_sample(out_dir, sample, *, site_file, bed, seed, depth=40, site_depth=10, sm=None, total_cn_raw=4.0,
                  chr_prefix=True, drop_contigs=(), window_depths=None, control_qcfail=0, control_extra_flags=(),
-                 extra_records=(), write_json_file=True):
+                 extra_records=(), write_json_file=True, read_groups=None):
     """Write `<out_dir>/<sample>.bam` (+ `.bai`) and `<out_dir>/<sample>.json`; return {"bam", "json", "names"}.
+
+    read_groups: the header's `@RG` lines as a list of dicts (None: one `@RG` with ID rg1 and SM `sm`; []: no `@RG` line);
 
     depth: reads per base in every control window (or `window_depths`, one depth per norm row, in bed order);
     control_qcfail: how many of those reads per tile carry the QC-fail flag (they are part of the depth);
@@ -111,8 +113,10 @@ def write_sample(out_dir, sample, *, site_file, bed, seed, depth=40, site_depth=
     header = {
         "HD": {"VN": "1.6", "SO": "coordinate"},
         "SQ": [{"SN": hname(c), "LN": lengths[c]} for c in order],
-        "RG": [{"ID": "rg1", "SM": sm, "PL": "ILLUMINA"}],
     }
+    rgs = [{"ID": "rg1", "SM": sm, "PL": "ILLUMINA"}] if read_groups is None else list(read_groups)
+    if rgs:
+        header["RG"] = rgs
     used = set()
     recs = []  # (tid, pos0, name, flag, mapq, ops, seq)
     names = {"sites": set(), "control": set()}

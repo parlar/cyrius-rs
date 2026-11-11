@@ -88,7 +88,7 @@ def _record_counted(r):
 
 
 def _column_counted(pr):
-    """A pileup entry counts only with an aligned position: deletions, reference skips and no query position dropped."""
+    """A pileup entry counts only with an aligned position: deletions, reference skips and a missing query_position dropped."""
     return not (pr.is_del or pr.is_refskip or pr.query_position is None)
 
 
@@ -179,15 +179,22 @@ def thinning_q(d_s):
 
 
 def read_group_samples(bam_path):
-    """The set of `SM` values of the `@RG` header lines."""
+    """The set of `SM` values of the `@RG` header lines; an `@RG` line without SM adds None (a BAM without `@RG` gives
+    the empty set), so either is a mismatch in A2 (i)."""
     with pysam.AlignmentFile(bam_path, "rb") as fh:
         rgs = fh.header.to_dict().get("RG", [])
-    return {rg["SM"] for rg in rgs if "SM" in rg}
+    return {rg.get("SM") for rg in rgs}
+
+
+def _sorted_sm(values):
+    """SM values sorted, None (an `@RG` without SM) last."""
+    return sorted(values, key=lambda x: (x is None, "" if x is None else x))
 
 
 def duplicate_fraction(bam_path, contig, start, end):
     """Among the records fetched in the window that are not secondary, supplementary or unmapped: the share with the
-    duplicate flag. `start`, `end` as for pysam fetch; the contig name is matched to the header. No record: error."""
+    duplicate flag. `start`, `end` as for pysam fetch; the contig name is matched to the header. No such record: None
+    (A8 is report only, so this quantity never aborts the run)."""
     n = n_dup = 0
     with pysam.AlignmentFile(bam_path, "rb") as fh:
         for r in fh.fetch(header_contig(fh.references, contig), start, end):
@@ -196,7 +203,7 @@ def duplicate_fraction(bam_path, contig, start, end):
             n += 1
             n_dup += r.is_duplicate
     if n == 0:
-        raise ValueError(f"{bam_path}: no primary mapped record in {contig}:{start}-{end}")
+        return None
     return n_dup / n
 
 
@@ -223,17 +230,19 @@ def read_caller_json(json_path, sample):
 
 def total_cn_raw(json_path, sample):
     """`Total_CN_raw` of the object under the top-level key `sample`; None if the key or the sample is missing or the
-    value is null. A value that is not a number is an error."""
+    value is null, not a number or not finite (NaN, Infinity), so A1 sets such a sample aside."""
     obj = read_caller_json(json_path, sample)
     inner = obj.get(sample) if isinstance(obj, dict) else None
     if not isinstance(inner, dict):
         return None
     v = inner.get("Total_CN_raw")
-    if v is None:
+    if v is None or isinstance(v, bool) or not isinstance(v, (int, float)):
         return None
-    if isinstance(v, bool) or not isinstance(v, (int, float)):
-        raise ValueError(f"{json_path}: Total_CN_raw of {sample} is not a number")
-    return float(v)
+    try:
+        v = float(v)
+    except OverflowError:
+        return None
+    return v if math.isfinite(v) else None
 
 
 def a3_kept(names, q, keep=analysis.keep):
@@ -289,24 +298,30 @@ def _shared(name_sets):
             n += 1
             pairs.update((a, b) for i, a in enumerate(owner) for b in owner[i + 1:])
     return {"samples": len(name_sets), "names_checked": len(owners), "shared_names": n,
-            "sample_pairs": [list(p) for p in sorted(pairs)]}
+            "sample_pairs": [list(p) for p in sorted(pairs)],
+            "samples_without_names": sum(1 for s in name_sets if not name_sets[s])}
 
 
 def a2_check(sm_sets, site_name_sets, window_name_sets, native_plain):
     """A2. (i) every BAM's `@RG SM` set equals {sample}; (ii) no read name in two samples, on the names at the 234 site
     windows and on the names of the read-name window; (iii) per cell, CV (SD ddof 1 / mean) of the native n_gb across
-    the plain samples in [0.10, 0.25]. Any failure: stop."""
+    the plain samples in [0.10, 0.25]. Any failure: stop. A sample with no name in either name set is a stop too (the
+    check would otherwise pass on nothing, for example with a wrong read-name window)."""
     out = {"stop": []}
     mism = sorted(s for s, v in sm_sets.items() if set(v) != {s})
-    out["sm"] = {"checked": len(sm_sets), "mismatching": mism, "values": {s: sorted(sm_sets[s]) for s in sorted(sm_sets)}}
+    out["sm"] = {"checked": len(sm_sets), "mismatching": mism, "values": {s: _sorted_sm(sm_sets[s]) for s in sorted(sm_sets)}}
     if mism:
         out["stop"].append(f"@RG SM differs from the sample ID in {len(mism)} of {len(sm_sets)} BAMs")
     out["names_sites"] = _shared(site_name_sets)
     if out["names_sites"]["shared_names"]:
         out["stop"].append(f"{out['names_sites']['shared_names']} read name(s) seen at the 234 site windows occur in more than one sample")
+    if out["names_sites"]["samples_without_names"]:
+        out["stop"].append(f"{out['names_sites']['samples_without_names']} sample(s) with no read name at the 234 site windows")
     out["names_window"] = _shared(window_name_sets)
     if out["names_window"]["shared_names"]:
         out["stop"].append(f"{out['names_window']['shared_names']} read name(s) in the read-name window occur in more than one sample")
+    if out["names_window"]["samples_without_names"]:
+        out["stop"].append(f"{out['names_window']['samples_without_names']} sample(s) with no read name in the read-name window")
     m = len(native_plain)
     if m < 2:
         raise ValueError(f"a2_check: {m} plain sample(s); the CV needs at least 2")
@@ -362,16 +377,21 @@ def a8_report(half, d_s, dup, native):
     """A8, report only: REF against TEST (the plain samples in use, `half` = {sample: REF|TEST}). For D_s, the duplicate
     fraction and the native n_gb of each cell: the median per half, diff = median TEST - median REF,
     SE(median) = 1.2533*SD/sqrt(n) per half (SD ddof 1), SE_diff = sqrt(SE_REF^2 + SE_TEST^2), within = |diff| <= 2 SE_diff.
-    Decides nothing (a half with fewer than 2 samples gives `within_2se` None)."""
+    Decides nothing (a half with fewer than 2 samples gives `within_2se` None). A value None (a duplicate fraction
+    without a record) is skipped and counted in `skipped`."""
     groups = {h: sorted(s for s, x in half.items() if x == h) for h in ("REF", "TEST")}
     series = {"D_s": d_s, "dup_fraction": dup}
     for cell in analysis.CELL_ORDER:
         series[f"n_gb_nat_{cell}"] = {s: native[s][cell] for s in native}
     quantities = {}
     for key, vals in series.items():
-        mr, sr = _median_se([float(vals[s]) for s in groups["REF"]]) if groups["REF"] else (None, None)
-        mt, st = _median_se([float(vals[s]) for s in groups["TEST"]]) if groups["TEST"] else (None, None)
-        q = {"median_ref": mr, "median_test": mt, "se_ref": sr, "se_test": st, "diff": None, "se_diff": None, "within_2se": None}
+        ref = [float(vals[s]) for s in groups["REF"] if vals[s] is not None]
+        test = [float(vals[s]) for s in groups["TEST"] if vals[s] is not None]
+        skipped = len(groups["REF"]) + len(groups["TEST"]) - len(ref) - len(test)
+        mr, sr = _median_se(ref) if ref else (None, None)
+        mt, st = _median_se(test) if test else (None, None)
+        q = {"median_ref": mr, "median_test": mt, "se_ref": sr, "se_test": st, "diff": None, "se_diff": None, "within_2se": None,
+             "skipped": skipped}
         if mr is not None and mt is not None:
             q["diff"] = mt - mr
         if sr is not None and st is not None:
@@ -392,7 +412,8 @@ def a8_lines(res):
     for key in ("D_s", "dup_fraction"):
         x = q[key]
         lines.append(head + f"{key}: median REF {_fmt(x['median_ref'])}, TEST {_fmt(x['median_test'])}, diff {_fmt(x['diff'])}, "
-                     f"2 SE {_fmt(None if x['se_diff'] is None else 2 * x['se_diff'])}, within 2 SE: {x['within_2se']}")
+                     f"2 SE {_fmt(None if x['se_diff'] is None else 2 * x['se_diff'])}, within 2 SE: {x['within_2se']}"
+                     + (f" ({x['skipped']} sample(s) without a value skipped)" if x["skipped"] else ""))
     cells = [c for c in analysis.CELL_ORDER]
     within = sum(1 for c in cells if q[f"n_gb_nat_{c}"]["within_2se"] is True)
     lines.append(head + f"native n_gb: {within} of {len(cells)} cells within 2 SE; " + ", ".join(
@@ -414,8 +435,10 @@ def a2_lines(r):
     ns, nw = r["names_sites"], r["names_window"]
     cvs = [r["cv"][c]["cv"] for c in analysis.CELL_ORDER]
     return [f"S2a A2: @RG SM checked {r['sm']['checked']} BAMs, mismatching {len(r['sm']['mismatching'])}",
-            f"S2a A2: names at the 234 site windows: {ns['samples']} samples, {ns['names_checked']} names, shared {ns['shared_names']}",
-            f"S2a A2: names in the read-name window: {nw['samples']} samples, {nw['names_checked']} names, shared {nw['shared_names']}",
+            f"S2a A2: names at the 234 site windows: {ns['samples']} samples, {ns['names_checked']} names, shared {ns['shared_names']}, "
+            f"samples without names {ns['samples_without_names']}",
+            f"S2a A2: names in the read-name window: {nw['samples']} samples, {nw['names_checked']} names, shared {nw['shared_names']}, "
+            f"samples without names {nw['samples_without_names']}",
             f"S2a A2: native n_gb CV across {r['cv_plain_samples']} plain samples: {len(analysis.CELL_ORDER)} cells, "
             f"outside [0.10, 0.25] {len(r['cv_outside'])}; CV min {min(cvs):.3f} max {max(cvs):.3f}"]
 
@@ -436,14 +459,26 @@ def _parse_window(text):
 
 
 def sample_work(task):
-    """Everything S2a needs from one sample (runs in a worker process)."""
+    """Everything S2a needs from one sample (runs in a worker process). Any error is re-raised naming the sample and
+    the BAM's basename (full paths of the BAM and the JSON are cut to their basenames in the message)."""
+    sample, bam, js = task[:3]
+    try:
+        return _sample_work(task)
+    except Exception as e:  # noqa: BLE001 - re-raised with the sample named
+        msg = f"{type(e).__name__}: {e}"
+        for p in (bam, js):
+            msg = msg.replace(p, os.path.basename(p))
+        raise RuntimeError(f"sample {sample} (BAM {os.path.basename(bam)}): {msg}") from None
+
+
+def _sample_work(task):
     sample, bam, js, site_file, bed, dup_window, name_window = task
     d_s = control_depth(bam, bed)
     q_s = thinning_q(d_s)
     sets = site_names(bam, site_file)
     union = set().union(*sets)
     return {
-        "sample": sample, "D_s": d_s, "q_s": q_s, "sm": sorted(read_group_samples(bam)),
+        "sample": sample, "D_s": d_s, "q_s": q_s, "sm": _sorted_sm(read_group_samples(bam)),
         "site_union": sorted(union), "window_names": sorted(window_names(bam, *name_window)),
         "N_names": len(union), "kept_names": a3_kept(union, q_s),
         "dup_fraction": duplicate_fraction(bam, *dup_window),
@@ -508,6 +543,8 @@ def s2a(args):
     site_positions(args.site_file)
     norm_rows(args.bed)
     dup_window, name_window = _parse_window(args.dup_window), _parse_window(args.name_window)
+    if os.path.exists(args.out_dir) and not os.path.isdir(args.out_dir):
+        raise ValueError(f"out dir {args.out_dir} exists and is not a directory")
     if os.path.isdir(args.out_dir) and os.listdir(args.out_dir) and not args.force:
         raise ValueError(f"out dir {args.out_dir} is not empty (use --force to overwrite)")
     if args.jobs < 1:
@@ -540,8 +577,8 @@ def s2a(args):
     for s in samples:
         r = res[s]
         cn = "NA" if r["total_cn_raw"] is None else repr(r["total_cn_raw"])
-        row = [s, role[s], half[s], repr(r["D_s"]), repr(r["q_s"]), r["N_names"], r["kept_names"], repr(r["dup_fraction"]),
-               cn, int(s in passing)]
+        dup = "NA" if r["dup_fraction"] is None else repr(r["dup_fraction"])
+        row = [s, role[s], half[s], repr(r["D_s"]), repr(r["q_s"]), r["N_names"], r["kept_names"], dup, cn, int(s in passing)]
         for c in analysis.CELL_ORDER:
             row += [r["nat"][c], r["thin"][c]]
         rows.append(row)
@@ -553,7 +590,7 @@ def s2a(args):
         else:
             v = res[s]["total_cn_raw"]
             centre = 4 if role[s] == "plain" else 3
-            why = "Total_CN_raw missing" if v is None else f"Total_CN_raw {v!r} outside {centre} +- 0.6"
+            why = "Total_CN_raw missing, null, not a number or not finite" if v is None else f"Total_CN_raw {v!r} outside {centre} +- 0.6"
             use_rows.append([s, role[s], half[s], 0, f"A1: {why}"])
     _write_text(os.path.join(args.out_dir, "in_use.tsv"), _tsv(use_rows, ["sample", "role", "half", "in_use", "reason"]))
     checks = {"A1": a1, "A2": a2, "A3": a3, "A8": a8}
