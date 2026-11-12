@@ -106,9 +106,8 @@ fn run(args: &Args) -> Result<(), String> {
     let json = serde_json::to_vec(&file).map_err(|e| format!("json: {e}"))?;
     write_atomic(&args.out, &json)?;
 
-    let n6: usize = d6.iter().map(HashSet::len).sum();
-    let n7: usize = d7.iter().map(HashSet::len).sum();
-    println!("noise_counts sample={} sites={} d6_names={n6} d7_names={n7}", args.sample, d6.len());
+    // Only the sample and the site count: D6 and D7 name totals of a real sample amount to an allele fraction.
+    println!("noise_counts sample={} sites={}", args.sample, d6.len());
     Ok(())
 }
 

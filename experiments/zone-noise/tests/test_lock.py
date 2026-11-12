@@ -439,6 +439,49 @@ def test_step2_lock_json_tampered(_template, tmp_path):
     assert cases == 7
 
 
+# ---------------------------------------------------------------- verify_locked (S5: the file-hash part of step 2)
+
+def test_verify_locked(_template, tmp_path):
+    """lock.verify_locked: every file listed in lock.json against its entry (latest amendment) and the locked
+    run_hashes.tsv rows, without git and without the ledger (it passes on a copy without .git and with a spent ledger,
+    and fails on an edited listed file, a missing listed file and an edited locked row)."""
+    outcomes = {}
+    n_files = len(json.loads((_template / LOCK_JSON).read_text())["files"])
+    r = tmp_path / "nogit"
+    shutil.copytree(_template, r, ignore=shutil.ignore_patterns(".git"))
+    _write(r, LEDGER, LEDGER_HEADER + "started\t" + "a" * 40 + "\t" + H + "\n")  # the ledger is not part of it
+    outcomes["sealed copy without .git"] = lock.verify_locked(r)
+    for name, rel, edit in (("listed file edited", CODE[2], "append"), ("listed file missing", RESULTS[1], "delete"),
+                            ("locked row edited", RUN_HASHES, "row")):
+        r = tmp_path / name.replace(" ", "_")
+        shutil.copytree(_template, r, ignore=shutil.ignore_patterns(".git"))
+        if edit == "append":
+            _append(r, rel, "changed after S4\n")
+        elif edit == "delete":
+            (r / rel).unlink()
+        else:
+            _write(r, rel, (r / rel).read_text().replace("2" * 64, "5" * 64))
+        with pytest.raises(lock.LockError) as e:
+            lock.verify_locked(r)
+        outcomes[name] = (rel in str(e.value) or "run_hashes.tsv" in str(e.value), str(e.value)[:60])
+    # an amendment in force: the amended file passes, and the old bytes fail
+    r = tmp_path / "amended"
+    shutil.copytree(_template, r)
+    _guard(r)
+    old = (r / CODE[2]).read_bytes()
+    _append(r, CODE[2], "fix\n")
+    lock.amend(r, CODE[2], "made-up fix")
+    outcomes["amended file"] = lock.verify_locked(r)
+    (r / CODE[2]).write_bytes(old)
+    with pytest.raises(lock.LockError, match="differs from the locked"):
+        lock.verify_locked(r)
+    outcomes["amended file, old bytes back"] = "refused"
+    print(f"R9 verify_locked: {len(outcomes)} cases checked: {outcomes}")
+    assert outcomes["sealed copy without .git"] == n_files and outcomes["amended file"] == n_files
+    assert all(outcomes[k][0] for k in ("listed file edited", "listed file missing", "locked row edited")), outcomes
+    assert len(outcomes) == 6
+
+
 # ---------------------------------------------------------------- amendments
 
 def test_amend_then_sealed_latest_entry_wins(repo):

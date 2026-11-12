@@ -231,35 +231,42 @@ ZERO_E_SEGMENTS = (4, 5)  # no read starts in the segments of sites 74-96 at eit
 
 
 def write_locus_sample(out_dir, sample, *, layout, seed, q=1.0, depth=1.0, d6_scale=1.0, d7_scale=1.0,
-                       d6_segment_scale=None, mirror=False, sm=None, zero_segments=()):
+                       d6_segment_scale=None, mirror=False, sm=None, zero_segments=(), segment_depth=None,
+                       control_bed=None, control_depth=None):
     """Write `<out_dir>/<sample>.bam` (+ `.bai`) with reads over both loci; return the BAM path.
 
     q: the made-up thinning of the sample (native density = density/q); depth: a multiplier of every density;
     d6_scale, d7_scale: multipliers per locus (a positive: d6_scale 0.5; built the other way round: d7_scale 0.5);
     d6_segment_scale: {segment index: multiplier} on the D6 locus only (a planted local D6 deficit);
+    segment_depth: {segment index: multiplier} on both loci (a depth that differs between site segments);
     mirror: every D6 read gets a D7 twin at the same offset from the nearest site (the D7 locus is not drawn on its
     own), so D6 and D7 voters of a cell are nearly equal: counts far more regular than counting noise;
     zero_segments: segment indices with no read at either locus (ZERO_E_SEGMENTS: a sample with zero reads in cell E;
-    a read of segment 3 ends before site 83, and segment 6 starts after site 96)."""
+    a read of segment 3 ends before site 83, and segment 6 starts after site 96);
+    control_bed, control_depth: also tile the 50 `norm` rows of the bed with CONTROL_READ_LEN reads, every base covered
+    `control_depth` times (so that gene_blind.py s2a measures D_s = control_depth); the header then also lists the
+    contigs of the norm rows. These reads are drawn after the locus reads, so the locus reads do not change."""
     rng = np.random.default_rng(seed)
     sm = sample if sm is None else sm
     seg_scale = d6_segment_scale or {}
+    seg_depth = segment_depth or {}
     zero = set(zero_segments)
     used = set()
-    recs = []  # (pos0, name, flag, seq)
+    recs = []  # (contig, pos0, name, flag, seq)
 
     def add(locus, start1, name):
         lay = layout[locus]
         off = start1 - lay["lo"]
         seq = lay["seq"][off:off + LOCUS_READ_LEN]
         assert len(seq) == LOCUS_READ_LEN
-        recs.append((start1 - 1, name, int(rng.integers(0, 2)) * 0x10, seq))
+        recs.append(("chr22", start1 - 1, name, int(rng.integers(0, 2)) * 0x10, seq))
 
     for locus, scale in (("d6", d6_scale), ("d7", d7_scale)):
         if mirror and locus == "d7":
             continue
         for j, (lo, hi) in enumerate(layout[locus]["bounds"]):
             dens = LOCUS_DENSITY[j] * depth * scale / q * (seg_scale.get(j, 1.0) if locus == "d6" else 1.0)
+            dens *= seg_depth.get(j, 1.0)
             if j in zero:
                 dens = 0.0
             n = int(rng.poisson(dens * (hi - lo)))
@@ -271,21 +278,33 @@ def write_locus_sample(out_dir, sample, *, layout, seed, q=1.0, depth=1.0, d6_sc
                     i = min(range(3, 117), key=lambda k: abs(p6[k] - mid))
                     add("d7", int(x) + p7[i] - p6[i], _hex_name(rng, sample, used))
 
-    header = {"HD": {"VN": "1.6", "SO": "coordinate"}, "SQ": [{"SN": "chr22", "LN": CHR22_LEN}],
+    lengths = {"chr22": CHR22_LEN}
+    if control_bed is not None:
+        norms = norm_rows(control_bed)
+        for c, _s, e in norms:
+            lengths[c] = max(lengths.get(c, 0), e + 1_000_000)
+        half = CONTROL_READ_LEN // 2
+        for c, s, e in norms:
+            for t0 in range(s - half, e, CONTROL_READ_LEN):
+                for _ in range(int(control_depth)):
+                    recs.append((c, t0, _hex_name(rng, sample, used), 0, "A" * CONTROL_READ_LEN))
+    order = sorted(lengths)
+    tid = {c: i for i, c in enumerate(order)}
+    header = {"HD": {"VN": "1.6", "SO": "coordinate"}, "SQ": [{"SN": c, "LN": lengths[c]} for c in order],
               "RG": [{"ID": "rg1", "SM": sm, "PL": "ILLUMINA"}]}
-    recs.sort(key=lambda r: (r[0], r[1]))
+    recs.sort(key=lambda r: (tid[r[0]], r[1], r[2]))
     bam = f"{out_dir}/{sample}.bam"
     with pysam.AlignmentFile(bam, "wb", header=header) as fh:
-        for pos0, nm, flag, seq in recs:
+        for contig, pos0, nm, flag, seq in recs:
             a = pysam.AlignedSegment(fh.header)
             a.query_name = nm
             a.flag = flag
-            a.reference_id = 0
+            a.reference_id = tid[contig]
             a.reference_start = pos0
             a.mapping_quality = 60
-            a.cigartuples = [(0, LOCUS_READ_LEN)]
+            a.cigartuples = [(0, len(seq))]
             a.query_sequence = seq
-            a.query_qualities = pysam.qualitystring_to_array("I" * LOCUS_READ_LEN)
+            a.query_qualities = pysam.qualitystring_to_array("I" * len(seq))
             a.set_tag("RG", "rg1")
             fh.write(a)
     pysam.index(bam)

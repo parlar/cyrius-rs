@@ -230,13 +230,13 @@ def test_m1_stdout_lines(example_bins, madeup, madeup_names, tmp_path):
     out = tmp_path / "x.names.json.gz"
     r = run_counts(example_bins["noise_counts"], madeup["madeup.bam"], "madeup", out)
     assert r.returncode == 0, r.stderr
-    d6 = sum(len(s) for s in names["d6"])
-    d7 = sum(len(s) for s in names["d7"])
-    assert r.stdout == f"noise_counts sample=madeup sites=117 d6_names={d6} d7_names={d7}\n"
+    # F11 (final review): no D6 / D7 name totals on stdout (on a real sample they amount to an allele fraction)
+    assert r.stdout == "noise_counts sample=madeup sites=117\n"
+    assert len(names["d6"]) == len(names["d7"]) == 117
     with open(madeup["expected.tsv"], newline="") as fh:
         walk_rows = sum(1 for row in csv.reader(fh, delimiter="\t") if row[0] == "walk")
     assert madeup["stdout"] == f"noise_madeup sites=117 hand_labelled_names={N_HAND} walk_rows={walk_rows} probes=15\n"
-    print(f"\nM1 stdout: lines compared 2, d6_names {d6}, d7_names {d7}, walk_rows {walk_rows}")
+    print(f"\nM1 stdout: lines compared 2 (noise_counts prints sample and sites only), walk_rows {walk_rows}")
 
 
 def test_m1_names_file_format(madeup_names):

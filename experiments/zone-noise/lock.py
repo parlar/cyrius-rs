@@ -414,18 +414,9 @@ def _step2(repo, f):
     for rel in sorted(force):
         if rel not in expected:
             raise LockError(f"{rel} is in lock.json but no longer a listed file (not tracked under {TESTS_DIR})")
-        p = Path(repo) / rel
-        if not p.is_file():
-            raise LockError(f"{rel} missing")
-        h = _sha256_bytes(p.read_bytes())
-        if h != force[rel]:
-            raise LockError(f"{rel}: sha256 {h} differs from the locked {force[rel]}")
-    rows = locked_rows(repo)
-    want = d["run_hashes_rows"]
-    if rows["n_rows"] != want["n_rows"] or rows["sha256"] != want["sha256"]:
-        raise LockError(f"{RUN_HASHES}: the REF/POS rows (count {rows['n_rows']}, sha256 {rows['sha256']}) differ from "
-                        f"the locked rows (count {want['n_rows']}, sha256 {want['sha256']})")
-    n_test = sum(1 for f in run_hash_rows(repo) if f[1] == "TEST")
+        _check_file_hash(repo, rel, force[rel])
+    _check_locked_rows(repo, d)
+    n_test =sum(1 for f in run_hash_rows(repo) if f[1] == "TEST")
     if n_test and ledger_state(repo) == "fresh":
         raise LockError(f"{RUN_HASHES} holds {n_test} TEST row(s) while the ledger is fresh: test BAMs were counted "
                         "before `started`")
@@ -433,6 +424,37 @@ def _step2(repo, f):
                      f, "HEAD", "--", *SEALED_PATHS, ok_codes=(0, 1))
     if code != 0 or out.strip():
         raise LockError(f"git diff F HEAD -- {' '.join(SEALED_PATHS)}: changed {', '.join(out.decode().split())}")
+
+
+def _check_file_hash(repo, rel, want):
+    """A listed file must exist and have the sha256 in force."""
+    p = Path(repo) / rel
+    if not p.is_file():
+        raise LockError(f"{rel} missing")
+    h = _sha256_bytes(p.read_bytes())
+    if h != want:
+        raise LockError(f"{rel}: sha256 {h} differs from the locked {want}")
+
+
+def _check_locked_rows(repo, d):
+    """The REF/POS rows of run_hashes.tsv must be the locked rows of lock.json."""
+    rows = locked_rows(repo)
+    want = d["run_hashes_rows"]
+    if rows["n_rows"] != want["n_rows"] or rows["sha256"] != want["sha256"]:
+        raise LockError(f"{RUN_HASHES}: the REF/POS rows (count {rows['n_rows']}, sha256 {rows['sha256']}) differ from "
+                        f"the locked rows (count {want['n_rows']}, sha256 {want['sha256']})")
+
+
+def verify_locked(repo):
+    """The file-hash part of the seal's step 2, for S5: every file listed in lock.json against its entry (or its latest
+    amendment) and the locked run_hashes.tsv rows. No git command and no ledger step (S5 runs after `finished`).
+    Raises LockError at the first mismatch; returns the number of files checked."""
+    d = _read_lock(repo)
+    force = _in_force(d)
+    for rel in sorted(force):
+        _check_file_hash(repo, rel, force[rel])
+    _check_locked_rows(repo, d)
+    return len(force)
 
 
 def _step3(repo):
