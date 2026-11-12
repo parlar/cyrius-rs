@@ -416,7 +416,7 @@ def _step2(repo, f):
             raise LockError(f"{rel} is in lock.json but no longer a listed file (not tracked under {TESTS_DIR})")
         _check_file_hash(repo, rel, force[rel])
     _check_locked_rows(repo, d)
-    n_test =sum(1 for f in run_hash_rows(repo) if f[1] == "TEST")
+    n_test = sum(1 for f in run_hash_rows(repo) if f[1] == "TEST")
     if n_test and ledger_state(repo) == "fresh":
         raise LockError(f"{RUN_HASHES} holds {n_test} TEST row(s) while the ledger is fresh: test BAMs were counted "
                         "before `started`")

@@ -2168,7 +2168,7 @@ def arm_ref(args, n_gb_fn=None):
     the run (out dir and run dir) are written to temp names and renamed at the end: all or none."""
     _need(args, "cohort", "positives", "s2a_dir", "run_dir")
     _check_jobs(args)
-    other = [_opt(n) for n in ("s3_stops_accepted", "keep_s3_binary") if getattr(args, n, None)]
+    other = [_opt(n) for n in ("s3_stops_accepted", "keep_s3_binary", "smoke_count") if getattr(args, n, None)]
     if other:
         raise RunError(f"--arm ref does not take {', '.join(other)} (arguments of --arm test)")
     p = _paths(args)
@@ -2354,6 +2354,7 @@ def _s4_lines(test_ids, new_rows, nc_record, half, r7, accepted):
 
 
 BEFORE_STARTED = "before `started`; nothing of the test half was opened"
+SMOKE_NOTE = "departs from the plan sentence 'each refuses a sample of the other group': owner's explicit choice"
 
 
 def _s4_arguments(args):
@@ -2376,8 +2377,9 @@ def _s4_arguments(args):
 def arm_test(args, n_gb_fn=None, s4_arith=None):
     """S4 (once). Returns the exit status. Everything that can be checked is checked before `started` (arguments, the
     seal, how S3 ended, the S3 outputs, the binary and the owner's choice after an amendment of noise_counts.rs, every
-    TEST BAM and its index, the imports of the workers, and a smoke count of one REF sample with the binary about to be
-    used). Then `started`, count the TEST samples, write the tables and the TEST rows of run_hashes.tsv, `finished`,
+    TEST BAM and its index, the imports of the workers, and, only with --smoke-count, a smoke count of one REF sample with
+    the binary about to be used). Without --smoke-count noise_counts runs on TEST samples only (the plan: each arm
+    refuses a sample of the other group). Then `started`, count the TEST samples, write the tables and the TEST rows of run_hashes.tsv, `finished`,
     then the arithmetic and its summary (a failure there is a reported stop). A crash before `finished` leaves the
     ledger in state `started`. s4_arith: the arithmetic step (default s4_arithmetic; a parameter so that a test can
     inject a failure)."""
@@ -2435,11 +2437,15 @@ def arm_test(args, n_gb_fn=None, s4_arith=None):
     test_ids = list(groups["TEST"])
     if not test_ids:
         raise RunError("no TEST sample in use in ref_results.json")
-    if not groups.get("REF"):
-        raise RunError("no REF sample in use in ref_results.json (the smoke count needs one)")
-    smoke = min(groups["REF"])
+    smoke = None
+    if getattr(args, "smoke_count", False):  # opt-in: departs from the plan's sample rule (the owner's explicit choice)
+        if not groups.get("REF"):
+            raise RunError("no REF sample in use in ref_results.json (the smoke count needs one)")
+        smoke = min(groups["REF"])
+        if split.get(smoke) != "REF":
+            raise RunError(f"the smoke sample {smoke} is not REF in the split (half {split.get(smoke)!r}); {BEFORE_STARTED}")
     q = read_thin(os.path.join(out_dir, THIN_JSON), test_ids)
-    bams = read_cohort(args.cohort, test_ids + [smoke])
+    bams = read_cohort(args.cohort, test_ids + ([smoke] if smoke else []))
     try:  # what the workers need, imported here (before `started`)
         import gene_blind
         import pysam  # noqa: F401
@@ -2458,11 +2464,19 @@ def arm_test(args, n_gb_fn=None, s4_arith=None):
         raise RunError(f"{len(present)} TEST output(s) already in the run dir before `started` (e.g. {present[0]})")
     tasks = _tasks("test", (("TEST", test_ids),), {s: bams[s] for s in test_ids}, q, run_dir, binary, p["site_file"],
                    n_gb_fn, split, test_ids)
-    problem = smoke_count(binary, bams[smoke], smoke, lock.parse_run_hashes(os.path.join(out_dir, RUN_HASHES_TSV)), run_dir)
-    if problem:
-        _print([f"STOP: R9: smoke count of {smoke} {problem} (a REF sample of S3 recounted with the binary S4 is about to "
-                f"use; {BEFORE_STARTED})"])
-        return STOP_STATUS
+    if smoke:
+        problem = smoke_count(binary, bams[smoke], smoke, lock.parse_run_hashes(os.path.join(out_dir, RUN_HASHES_TSV)),
+                              run_dir)
+        if problem:
+            _print([f"STOP: R9: smoke count of {smoke} {problem} (a REF sample of S3 recounted with the binary S4 is about "
+                    f"to use; {BEFORE_STARTED})"])
+            return STOP_STATUS
+        smoke_record = {"used": True, "sample": smoke, "note": SMOKE_NOTE}
+        smoke_line = (f"S4: smoke count: used ({smoke}, a REF sample, recounted before `started`; departs from the plan's "
+                      "sample rule by the owner's choice)")
+    else:
+        smoke_record = {"used": False}
+        smoke_line = "S4: smoke count: not used (only TEST samples were counted, as the plan says)"
     try:
         lock.ledger_started(repo)
     except lock.LockError as e:
@@ -2494,11 +2508,12 @@ def arm_test(args, n_gb_fn=None, s4_arith=None):
         stops.append(f"STOP: S4 arithmetic: {_err_line(e)}")
         lines = [f"S4: TEST samples counted {len(test_ids)}; {len(new_rows)} TEST rows appended to {RUN_HASHES_TSV}; "
                  "ledger: started, finished", "S4: the arithmetic or its summary after the tables failed (see the stops)"]
+    lines.insert(1, smoke_line)
     s4 = {
         "stage": "S4", "m_test": len(test_ids), "results": half, "R7": r7, "stops": stops, "ledger": "finished",
         "table_problems": len(table_stops),
         "sha256": {TABLES["test"]: _sha256_bytes(tables_b), EXTRAS["test"]: _sha256_bytes(extras_b)},
-        "noise_counts": nc_record, "s3_stops_accepted": accepted,
+        "noise_counts": nc_record, "s3_stops_accepted": accepted, "smoke_count": smoke_record,
     }
     _write_bytes(os.path.join(out_dir, S4_RESULTS_JSON), dump_json(s4))
     _print(lines)
@@ -2799,7 +2814,13 @@ def run_s5(args):
     """S5: arithmetic only; opens no BAM, runs neither noise_counts nor gene_blind. Returns the exit status (0 only if
     no label is set). Does not depend on s4_results.json: the S4 checks and R7 are recomputed from the tables.
     First: the sealed paths only (F5), the locked files against lock.json (lock.verify_locked, F8; a mismatch is
-    `STOP: R9`, exit 2, nothing written), and a fresh ledger (S4 has not run: exit 1, nothing written, F4)."""
+    `STOP: R9`, exit 2, nothing written), and a fresh ledger (S4 has not run: exit 1, nothing written, F4). The
+    arguments of the other steps are refused, not ignored."""
+    other = [_opt(n) for n in ("cohort", "positives", "s2a_dir", "restart", "s3_stops_accepted", "keep_s3_binary",
+                               "noise_counts", "smoke_count", "jobs") if getattr(args, n, None) not in (None, False)]
+    if other:
+        raise RunError(f"--s5 does not take {', '.join(other)} (arguments of --arm ref / --arm test; S5 is arithmetic "
+                       "only)")
     _need(args, "run_dir")
     p = _paths(args)
     repo, out_dir, run_dir = p["repo"], p["out_dir"], p["run_dir"]
@@ -2912,7 +2933,7 @@ def main(argv=None):
     ap.add_argument("--cohort")
     ap.add_argument("--positives")
     ap.add_argument("--run-dir")
-    ap.add_argument("--jobs", type=int, default=8)
+    ap.add_argument("--jobs", type=int, help="--arm ref / --arm test: worker processes (default 8)")
     ap.add_argument("--split")
     ap.add_argument("--carriers")
     ap.add_argument("--site-file")
@@ -2924,7 +2945,12 @@ def main(argv=None):
                                                 "with stops (recorded in s4_results.json)")
     ap.add_argument("--keep-s3-binary", action="store_true", help="--arm test after an amendment of noise_counts.rs: "
                                                                   "count with the S3 binary (recorded)")
+    ap.add_argument("--smoke-count", action="store_true", help="--arm test: before `started`, recount the first REF sample "
+                    "in use with the S4 binary and stop if its names file differs from S3 (departs from the plan's "
+                    "sentence 'each refuses a sample of the other group'; off by default)")
     args = ap.parse_args(argv)
+    if args.jobs is None and not args.s5:
+        args.jobs = 8
     try:
         if args.s5:
             return run_s5(args)

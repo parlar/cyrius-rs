@@ -226,7 +226,7 @@ def ns(repo, run_dir, cohort=None, **kw):
     _guard(repo)
     d = dict(repo=str(repo), cohort=str(cohort) if cohort else None, positives=None, s2a_dir=None, run_dir=str(run_dir),
              jobs=JOBS, split=None, carriers=None, site_file=None, out_dir=None, noise_counts=None, restart=False, s5=False,
-             s3_stops_accepted=None, keep_s3_binary=False)
+             s3_stops_accepted=None, keep_s3_binary=False, smoke_count=False)
     d.update(kw)
     return types.SimpleNamespace(**d)
 
@@ -1136,21 +1136,22 @@ def _amend_noise_counts(world, repo, reason="made-up rehearsal: noise_counts.rs 
 
 
 def test_s4_smoke_count_before_started(world, frozen, tmp_path):
-    """F1: before `started` the arm recounts the first REF sample in use (XR01) with the binary it is about to use and
-    compares the names file's sha256 with run_hashes.tsv. A binary that counts differently (accepted through an
-    amendment) and a smoke count that cannot run (the REF BAM missing) are `STOP: R9: smoke count of XR01 ...` before
-    `started`."""
+    """F1, opt-in (--smoke-count): before `started` the arm recounts the first REF sample in use (XR01) with the binary
+    it is about to use and compares the names file's sha256 with run_hashes.tsv. A binary that counts differently
+    (accepted through an amendment) and a smoke count that cannot run (the REF BAM missing) are `STOP: R9: smoke count
+    of XR01 ...` before `started`."""
     outcomes = {}
     repo, run = copy_state(frozen, tmp_path / "differs")
     _amend_noise_counts(world, repo)
-    r = s4(world, repo, run, world.cohort_full, binary=_altered_wrapper(tmp_path, world.bins["noise_counts"]))
+    r = s4(world, repo, run, world.cohort_full, binary=_altered_wrapper(tmp_path, world.bins["noise_counts"]),
+           extra=("--smoke-count",))
     st = stops(r.stdout)
     outcomes["binary counts differently"] = (r.returncode, len(st) == 1 and st[0].startswith("STOP: R9: smoke count of XR01 differs"),
                                              *_before_started(repo, run))
     repo, run = copy_state(frozen, tmp_path / "fails")
     coh = tmp_path / "cohort_no_xr01.tsv"
     coh.write_text(world.cohort_full.read_text().replace(f"{world.dirs['bams']}/XR01.bam", f"{world.base}/no_such_dir/XR01.bam"))
-    r = s4(world, repo, run, coh)
+    r = s4(world, repo, run, coh, extra=("--smoke-count",))
     st = stops(r.stdout)
     outcomes["smoke count cannot run"] = (r.returncode, len(st) == 1 and st[0].startswith("STOP: R9: smoke count of XR01 failed"),
                                           *_before_started(repo, run))
@@ -1159,6 +1160,108 @@ def test_s4_smoke_count_before_started(world, frozen, tmp_path):
           f"temp entries left in the run dir {left}")
     assert outcomes == {k: (2, True, "fresh", []) for k in ("binary counts differently", "smoke count cannot run")}
     assert left == []
+
+
+def _cohort_without_ref_bams(world, tmp_path):
+    """cohort_full with every REF BAM path pointing nowhere (the TEST rows unchanged). Returns (path, REF rows checked)."""
+    text = world.cohort_full.read_text()
+    for s in REF_IDS:
+        text = text.replace(f"{world.dirs['bams']}/{s}.bam", f"{world.base}/no_such_dir/{s}.bam")
+    coh = tmp_path / "cohort_no_ref_bams.tsv"
+    coh.write_text(text)
+    ref_rows = [ln.split("\t") for ln in text.splitlines()[1:] if ln.split("\t")[0] in REF_IDS]
+    assert len(ref_rows) == len(REF_IDS) and not any(os.path.exists(r[1]) for r in ref_rows)
+    return coh, len(ref_rows)
+
+
+def test_s4_default_counts_only_test_samples(world, frozen, tmp_path):
+    """The plan: `--arm test` on the 70 after the seal; each refuses a sample of the other group. Without --smoke-count
+    the sealed arm runs noise_counts on TEST samples only: it succeeds on the healthy chain with NO usable REF BAM in the
+    cohort table, and s4_results.json records {"used": false}."""
+    repo, run = copy_state(frozen, tmp_path / "state")
+    coh, n_ref = _cohort_without_ref_bams(world, tmp_path)
+    r = s4(world, repo, run, coh)
+    s4r = json.loads((repo / ZN / "s4_results.json").read_text()) if (repo / ZN / "s4_results.json").is_file() else {}
+    smoke_lines = [ln for ln in r.stdout.splitlines() if "smoke count" in ln]
+    counted = sorted(p.name[:-len(analysis.NAMES_SUFFIX)] for p in run.iterdir() if p.name.endswith(analysis.NAMES_SUFFIX)
+                     and p.name.startswith("XT"))
+    print(f"ARMS S4 default, no REF BAM: {n_ref} REF rows checked (none exists); exit {r.returncode}; ledger "
+          f"{lock.ledger_state(repo)}; TEST names files {len(counted)}; smoke_count {s4r.get('smoke_count')}; "
+          f"smoke lines {smoke_lines}")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert lock.ledger_state(repo) == "finished" and counted == sorted(TEST_IN_USE)
+    assert s4r["smoke_count"] == {"used": False}
+    assert smoke_lines == ["S4: smoke count: not used (only TEST samples were counted, as the plan says)"]
+
+
+def test_s4_default_has_no_smoke_count(world, frozen, tmp_path):
+    """Without --smoke-count, a binary that would fail the smoke count is not caught by one. Without an amendment the
+    sha256 check against the S3 copy still stops it before `started`; with an amendment it is accepted, the ledger is
+    `started` and the TEST count then fails on its names file (exit 1, ledger left `started`)."""
+    outcomes = {}
+    altered = _altered_wrapper(tmp_path, world.bins["noise_counts"])
+    repo, run = copy_state(frozen, tmp_path / "no_amend")
+    r = s4(world, repo, run, world.cohort_full, binary=altered)
+    st = stops(r.stdout)
+    outcomes["no amendment"] = (r.returncode, len(st) == 1 and st[0].startswith(
+        "STOP: R9: noise_counts binary differs from the one used at S3"), "smoke count" in r.stdout + r.stderr,
+        lock.ledger_state(repo))
+    repo, run = copy_state(frozen, tmp_path / "amend")
+    _amend_noise_counts(world, repo)
+    r = s4(world, repo, run, world.cohort_full, binary=altered)
+    outcomes["amendment"] = (r.returncode, "names file says sample" in r.stderr, "smoke count" in r.stdout + r.stderr,
+                             lock.ledger_state(repo))
+    print(f"ARMS S4 default, altered binary: {len(outcomes)} cases checked (exit, the expected reason, a smoke count said, "
+          f"ledger): {outcomes}")
+    assert outcomes == {"no amendment": (2, True, False, "fresh"), "amendment": (1, True, False, "started")}, outcomes
+
+
+def test_s4_smoke_count_opt_in_recorded(world, frozen, tmp_path, monkeypatch):
+    """--smoke-count on the healthy chain: exit 0, s4_results.json records the smoke sample and the departure from the
+    plan's sentence, the S4 stdout says it was used. The smoke sample must be REF in the split (raise otherwise)."""
+    repo, run = copy_state(frozen, tmp_path / "state")
+    r = s4(world, repo, run, world.cohort_full, extra=("--smoke-count",))
+    s4r = json.loads((repo / ZN / "s4_results.json").read_text())
+    smoke_lines = [ln for ln in r.stdout.splitlines() if "smoke count" in ln]
+    bad, nodes = per_sample_violations(s4r, {20, 15, 35}, set(ALL_IDS))
+    repo2, run2 = copy_state(frozen, tmp_path / "split")
+    real_split = analysis.read_split
+
+    def split_xr01_test(path):
+        out = real_split(path)
+        out["XR01"] = "TEST"
+        return out
+
+    monkeypatch.setattr(analysis, "read_split", split_xr01_test)
+    with pytest.raises(analysis.RunError) as ei:
+        with redirect_stdout(io.StringIO()):
+            analysis.arm_test(ns(repo2, run2, world.cohort_full, smoke_count=True))
+    print(f"ARMS S4 --smoke-count: exit {r.returncode}; ledger {lock.ledger_state(repo)}; smoke_count {s4r['smoke_count']}; "
+          f"lines {smoke_lines}; per-sample check {nodes} nodes, {len(bad)} violations; XR01 TEST in the split: "
+          f"{str(ei.value)[:90]!r}, ledger {lock.ledger_state(repo2)}")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert lock.ledger_state(repo) == "finished"
+    assert s4r["smoke_count"] == {"used": True, "sample": "XR01", "note": "departs from the plan sentence 'each refuses a "
+                                  "sample of the other group': owner's explicit choice"}
+    assert smoke_lines == ["S4: smoke count: used (XR01, a REF sample, recounted before `started`; departs from the plan's "
+                           "sample rule by the owner's choice)"]
+    assert bad == [] and nodes > 150
+    assert "XR01" in str(ei.value) and "REF" in str(ei.value) and lock.ledger_state(repo2) == "fresh"
+
+
+def test_smoke_count_refused_outside_the_sealed_arm(world, chain1, tmp_path):
+    """--smoke-count belongs to --arm test: --arm ref and --s5 refuse it (exit 1, named, nothing written)."""
+    outcomes = {}
+    repo = make_repo(tmp_path / "ref_repo", world)
+    run = tmp_path / "ref_run"
+    r = s3(world, repo, run, world.cohort_s3, extra=("--smoke-count",))
+    outcomes["--arm ref"] = (r.returncode, "--arm ref does not take --smoke-count" in r.stderr, (repo / ZN / "ref_results.json").exists() or run.exists())
+    repo, run = copy_state((chain1.repo, chain1.run), tmp_path / "s5")
+    (repo / ZN / "result.json").unlink()
+    r = run_py(ANALYSIS_PY, "--s5", "--repo", repo, "--run-dir", run, "--smoke-count", cwd=world.base)
+    outcomes["--s5"] = (r.returncode, "--s5 does not take --smoke-count" in r.stderr, (repo / ZN / "result.json").exists())
+    print(f"ARMS --smoke-count outside --arm test: {len(outcomes)} cases checked (exit, named, written): {outcomes}")
+    assert outcomes == {"--arm ref": (1, True, False), "--s5": (1, True, False)}, outcomes
 
 
 def test_s4_reads_how_s3_ended(world, healthy, stopped, tmp_path):
@@ -1342,7 +1445,7 @@ def test_s5_labels_on_every_block(world, chain1, frozen, tmp_path, monkeypatch):
 
     monkeypatch.setattr(analysis, "cell_cohort", tripwire_cc)
     with redirect_stdout(io.StringIO()):
-        st5 = analysis.run_s5(ns(repo, run, s5=True))
+        st5 = analysis.run_s5(ns(repo, run, s5=True, jobs=None))
     monkeypatch.setattr(analysis, "cell_cohort", real_cc)
     res_d = json.loads((repo / ZN / "result.json").read_text())
     outcomes["pooled tripwire"] = label_problems(res_d, False, False, True)
@@ -1352,7 +1455,7 @@ def test_s5_labels_on_every_block(world, chain1, frozen, tmp_path, monkeypatch):
     monkeypatch.setattr(analysis, "label_blocks", lambda blocks, status: {**real_label(blocks, status), "R8": blocks["R8"]})
     repo, run = copy_state((chain1.repo, chain1.run), tmp_path / "m")
     with redirect_stdout(io.StringIO()):
-        analysis.run_s5(ns(repo, run, s5=True))
+        analysis.run_s5(ns(repo, run, s5=True, jobs=None))
     res_m = json.loads((repo / ZN / "result.json").read_text())
     mutant = label_problems(res_m, False, False, False)
     summary = {k: (len(p), n) for k, (p, n) in outcomes.items()}
@@ -1409,6 +1512,29 @@ def test_s5_refusals(world, frozen, chain1, tmp_path):
         outcomes[opt] = (r.returncode, opt in r.stderr, (repo / ZN / "result.json").exists() or (other / "result.json").exists())
     print(f"ARMS S5 refusals: {len(outcomes)} cases checked (exit, reason named, result.json written): {outcomes}")
     assert outcomes == {k: (1, True, False) for k in ("fresh ledger", "--split", "--carriers", "--site-file", "--out-dir")}
+
+
+def test_s5_refuses_arguments_of_other_steps(world, chain1, tmp_path):
+    """--s5 refuses (exit 1, the argument named, nothing written) the arguments that belong to --arm ref / --arm test
+    instead of ignoring them."""
+    repo, run = copy_state((chain1.repo, chain1.run), tmp_path / "state")
+    (repo / ZN / "result.json").unlink()
+    cases = {"--cohort": ("--cohort", world.cohort_full), "--positives": ("--positives", world.positives),
+             "--s2a-dir": ("--s2a-dir", world.s2a), "--restart": ("--restart",),
+             "--s3-stops-accepted": ("--s3-stops-accepted", "made-up"), "--keep-s3-binary": ("--keep-s3-binary",),
+             "--noise-counts": ("--noise-counts", world.bins["noise_counts"]), "--smoke-count": ("--smoke-count",),
+             "--jobs": ("--jobs", JOBS)}
+    outcomes = {}
+    for name, extra in cases.items():
+        r = run_py(ANALYSIS_PY, "--s5", "--repo", repo, "--run-dir", run, *extra, cwd=world.base)
+        outcomes[name] = (r.returncode, name in r.stderr and "--s5 does not take" in r.stderr,
+                          (repo / ZN / "result.json").exists())
+    r = s5(world, repo, run)
+    print(f"ARMS S5 arguments of other steps: {len(outcomes)} cases checked (exit, named, result.json written): {outcomes}; "
+          f"plain --s5 afterwards exit {r.returncode}")
+    assert outcomes == {n: (1, True, False) for n in cases}, outcomes
+    assert len(outcomes) == 9
+    assert r.returncode == 0, r.stdout + r.stderr
 
 
 def test_s5_checks_the_frozen_files(world, chain1, tmp_path):
@@ -1505,6 +1631,7 @@ def test_k_ref_empty_whole_chain(world, tmp_path):
     print(f"ARMS K_ref empty: S3 exit {r3.returncode} (K_ref []), S4 exit {out.r4.returncode}, S5 exit {out.r5.returncode}; "
           f"'no row' blocks {no_row}; present {present}; pooled hard rows {v['Q2']['hard_rows']}; S5 status "
           f"{res['status']['no_result']}, {res['status']['verdict_withheld']}")
+    assert (r3.returncode, out.r4.returncode, out.r5.returncode) == (0, 0, 0), out.r5.stdout + out.r5.stderr
     assert no_row == {k: "no row" for k in no_row} and all(present.values()) and len(present) == 8
     assert "S5 Q5: no row (K_ref empty)" in out.r5.stdout and "S4 R7: no row (K_ref empty)" in out.r4.stdout
     assert v["pass_gate"]["rows"] == [] and res["computed"] is True
