@@ -171,3 +171,19 @@ fn evidence_block_is_present_with_either_flag_and_absent_without() {
     let (none, _) = run_on_empty_bam("ev_none", &[]);
     assert!(none.get("Evidence").is_none(), "{none}");
 }
+
+/// Source-level pin (review I1): `main` must reach the Filter and the confidence score only through the seam
+/// `filter_then_confidence` (which applies the zone filter before scoring), gated by `wants_evidence`, and must not
+/// call `confidence_for` itself. It is a source-level pin because the firing path (a judged PASS misfit) cannot be
+/// reached end to end with made-up BAMs; the unit tests of `filter_then_confidence` cover the seam itself.
+#[test]
+fn main_goes_through_the_filter_then_confidence_seam() {
+    let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/main.rs")).unwrap();
+    let start = src.find("\nfn main()").expect("fn main not found") + 1;
+    // `fn main` is a top-level fn: its body ends at the first closing brace in column 0.
+    let end = start + src[start..].find("\n}\n").expect("end of fn main not found");
+    let body = &src[start..end];
+    assert!(body.contains("wants_evidence("), "main must call wants_evidence(");
+    assert!(body.contains("filter_then_confidence("), "main must call filter_then_confidence(");
+    assert!(!body.contains("confidence_for("), "main must not call confidence_for( directly");
+}
