@@ -1,5 +1,5 @@
 """Unit tests of the Q5 cut and alarm count, baseline B0 and the arithmetic of controls R3, R5, R6, R7, R8, R10 and the
-PASS gate (plan sections 2 Q5, 4 A4, 8, 9, "Unresolved at lock" U2). Made-up numbers only; the gene-blind count tables
+PASS gate (plan sections 2 Q5, 4 A4, 8, 9, amendment 1 H1). Made-up numbers only; the gene-blind count tables
 `pw/gb_plain147.tsv`, `pw/gb_pos17.tsv` and `pw/plan_split.tsv` are opened by path (file counts, no allele data)."""
 import itertools
 import json
@@ -442,13 +442,16 @@ def test_r6_made_up_cohort_correct_inside_wrong_outside():
     assert alive_bad == 0
 
 
-def test_r6_label_three_readings_report_only():
+def test_r6_label_one_mean_reading():
+    """Amendment 1 H1: the label is one mean of pi over all planted samples of the row; the one-direction means are
+    printed only."""
     ids, ref, t = madeup_r6_cohort(6200)
     q5 = analysis.q5_cohort(["C_P"], {"C_P": analysis.z_score(t["k"], t["n"])}, ids, ref, {"C_P": set()})
     row = analysis.r6_cohort(q5, {"C_P": t}, ids, ref)["rows"]["C_P"]
     lab = row["label"]
-    assert set(lab) == {"direction_1", "direction_2", "pooled", "report_only"}
-    assert lab["report_only"] is True
+    assert set(lab) == {"direction_1", "direction_2", "pooled", "reading", "labelled"}
+    assert lab["reading"] == analysis.LABEL_READING == "one mean over all planted samples of the row"
+    assert lab["labelled"] is lab["pooled"]["below_0_9"]
     p1 = np.array(row["directions"]["1"]["pi"])
     p2 = np.array(row["directions"]["2"]["pi"])
     assert lab["direction_1"]["mean_pi"] == pytest.approx(p1.mean())
@@ -552,7 +555,16 @@ def test_r10_leave_out_hand_array():
 
 # ---------------------------------------------------------------- the PASS gate
 
-def test_pass_gate_never_true_and_names_u2():
+def expected_pass(row):
+    """The plan's Q5 gate (section 2) with amendment 1 H1, read from the printed conditions."""
+    c = row["conditions"]
+    return bool(c["in_k_ref"] and c["hard_final"] and c["A_le_4"] and c["r6_band_alive_direction_1"]
+                and c["r6_band_alive_direction_2"] and not c["r6_labelled_cannot_see_deletion"] and c["r7_i_band_alive"]
+                and c["r7_ii_alive"] and not c["r7_label_cannot_see_deletion"] and not c["d_row_display_only"]
+                and c["ref_layout_equals_pooled"] in (True, "not applicable"))
+
+
+def test_pass_gate_on_a_made_up_cohort():
     ids, ref, t = madeup_r6_cohort(6300, cell="D43")
     z = {"D43": analysis.z_score(t["k"], t["n"])}
     q5 = analysis.q5_cohort(["D43"], z, ids, ref, {"D43": set()})
@@ -566,8 +578,11 @@ def test_pass_gate_never_true_and_names_u2():
         assert len(gate["rows"]) == 1
         row = gate["rows"][0]
         c = row["conditions"]
-        assert row["may_touch_pass"] is False
-        assert "U2" in row["reason"] and row["reason"] == analysis.U2_REASON
+        assert row["may_touch_pass"] is expected_pass(row)
+        assert (row["reason"] == analysis.GATE_HOLDS) is row["may_touch_pass"]
+        if q4 == "D29":
+            assert row["may_touch_pass"] is False and "d_row_display_only" in row["reason"]
+        assert c["r6_labelled_cannot_see_deletion"] == r6["rows"]["D43"]["label"]["labelled"]
         assert c["in_k_ref"] is True and c["hard_final"] is True
         assert c["A_le_4"] == (q5["A"] <= 4)
         assert c["r6_band_alive_direction_1"] == r6["rows"]["D43"]["directions"]["1"]["alive"]
@@ -633,7 +648,9 @@ def test_pass_gate_takes_the_real_q4_decision_output():
             gate = analysis.pass_gate(["D43"], {"D43": True}, q5, r6, r7, given, lay, lay)
             c = gate["rows"][0]["conditions"]
             assert c["d_row_display_only"] is (word == "D29")
-            assert gate["rows"][0]["may_touch_pass"] is False
+            assert gate["rows"][0]["may_touch_pass"] is expected_pass(gate["rows"][0])
+            if word == "D29":
+                assert gate["rows"][0]["may_touch_pass"] is False
             checked += 1
     print(f"PASS gate with real q4_decision outputs: {checked} cases")
     assert checked == 4
@@ -658,7 +675,9 @@ def test_pass_gate_lists_r7_right_claim_alive():
         assert r7["right_claim"]["n_fire"] == n_fire
         gate = analysis.pass_gate(["D43"], {"D43": True}, q5, r6, r7, "D43", lay, lay)
         assert gate["rows"][0]["conditions"]["r7_ii_alive"] is alive
-        assert gate["rows"][0]["may_touch_pass"] is False
+        assert gate["rows"][0]["may_touch_pass"] is expected_pass(gate["rows"][0])
+        if not alive:
+            assert gate["rows"][0]["may_touch_pass"] is False and "r7_ii_alive" in gate["rows"][0]["reason"]
 
 
 def test_pass_gate_lists_the_layout_condition():
@@ -672,12 +691,87 @@ def test_pass_gate_lists_the_layout_condition():
         json.dumps(gate, sort_keys=True)
         got = {r["cell"]: r["conditions"]["ref_layout_equals_pooled"] for r in gate["rows"]}
         assert got == {"A": "not applicable", "B_P": same, "C_P": same, "D43": "not applicable"}
-        assert all(r["may_touch_pass"] is False for r in gate["rows"])
+        assert all(r["may_touch_pass"] is expected_pass(r) for r in gate["rows"])
+        if not same:
+            assert all(r["may_touch_pass"] is False for r in gate["rows"] if r["cell"] in ("B_P", "C_P"))
         checked += 1
     print(f"PASS gate layout condition: {checked} pooled layouts against the step-1 reference layout")
     assert checked == 4
     with pytest.raises(ValueError):           # a layout that is not a q2_cascade result
         analysis.pass_gate(cells, hard, q5, r6, r7, "D43", ref_lay, {"step": 1})
+
+
+def hand_gate_inputs(cells):
+    """Hand-built Q5, R6 and R7 results in which every condition of the gate holds for every cell."""
+    q5 = {"status": "run", "A": 0}
+    r6 = {"status": "run", "rows": {c: {"alive": True, "directions": {"1": {"alive": True}, "2": {"alive": True}},
+                                        "label": {"reading": analysis.LABEL_READING, "labelled": False,
+                                                  "direction_1": {"below_0_9": False}, "direction_2": {"below_0_9": False},
+                                                  "pooled": {"below_0_9": False}}} for c in cells}}
+    r7 = {"status": "run", "rows": {c: {"alive": True, "label_cannot_see_deletion": False} for c in cells},
+          "right_claim": {"alive": True}}
+    return q5, r6, r7
+
+
+def test_pass_gate_true_only_when_every_condition_holds():
+    """Amendment 1 H1: may_touch_pass is True with every condition met, and each single failed condition turns it
+    False and is named in the reason."""
+    cells = ["A", "B_P", "D43"]
+    lay = layout_at_step(1)
+    q5, r6, r7 = hand_gate_inputs(cells)
+    gate = analysis.pass_gate(cells, {c: True for c in cells}, q5, r6, r7, "D43", lay, lay)
+    assert [r["may_touch_pass"] for r in gate["rows"]] == [True, True, True]
+    assert all(r["reason"] == analysis.GATE_HOLDS for r in gate["rows"])
+    flips = {
+        "hard_final": lambda q5, r6, r7, h, q4, pl: h.update(B_P=False),
+        "A_le_4": lambda q5, r6, r7, h, q4, pl: q5.update(A=5),
+        "r6_band_alive_direction_1": lambda q5, r6, r7, h, q4, pl: r6["rows"]["B_P"]["directions"]["1"].update(alive=False),
+        "r6_band_alive_direction_2": lambda q5, r6, r7, h, q4, pl: r6["rows"]["B_P"]["directions"]["2"].update(alive=False),
+        "r6_labelled_cannot_see_deletion": lambda q5, r6, r7, h, q4, pl: r6["rows"]["B_P"]["label"].update(labelled=True),
+        "r7_i_band_alive": lambda q5, r6, r7, h, q4, pl: r7["rows"]["B_P"].update(alive=False),
+        "r7_ii_alive": lambda q5, r6, r7, h, q4, pl: r7["right_claim"].update(alive=False),
+        "r7_label_cannot_see_deletion": lambda q5, r6, r7, h, q4, pl: r7["rows"]["B_P"].update(label_cannot_see_deletion=True),
+        "d_row_display_only": lambda q5, r6, r7, h, q4, pl: q4.append("D29"),
+        "ref_layout_equals_pooled": lambda q5, r6, r7, h, q4, pl: pl.append(layout_at_step(2)),
+    }
+    target = {"d_row_display_only": "D43"}
+    checked = 0
+    for name, flip in flips.items():
+        q5, r6, r7 = hand_gate_inputs(cells)
+        hard, q4, pl = {c: True for c in cells}, [], []
+        flip(q5, r6, r7, hard, q4, pl)
+        g = analysis.pass_gate(cells, hard, q5, r6, r7, q4[0] if q4 else "D43", lay, pl[0] if pl else lay)
+        row = {r["cell"]: r for r in g["rows"]}[target.get(name, "B_P")]
+        assert row["may_touch_pass"] is False, name
+        assert name in row["reason"] and row["reason"].startswith("fails: "), (name, row["reason"])
+        assert row["may_touch_pass"] is expected_pass(row)
+        checked += 1
+    # the R6 one-direction labels are report only: they do not move the gate
+    q5, r6, r7 = hand_gate_inputs(cells)
+    r6["rows"]["B_P"]["label"]["direction_1"]["below_0_9"] = True
+    g = analysis.pass_gate(cells, {c: True for c in cells}, q5, r6, r7, "D43", lay, lay)
+    assert {r["cell"]: r["may_touch_pass"] for r in g["rows"]}["B_P"] is True
+    print(f"PASS gate: all conditions met -> True for {len(cells)} rows; single failed conditions checked {checked}, "
+          f"each -> False and named; one-direction label alone -> still True")
+    assert checked == 10
+
+
+def test_gate_under_labels():
+    cells = ["A", "D43"]
+    lay = layout_at_step(4)
+    q5, r6, r7 = hand_gate_inputs(cells)
+    gate = analysis.pass_gate(cells, {c: True for c in cells}, q5, r6, r7, "D43", lay, lay)
+    clean = {"exploratory": False, "exploratory_reason": "", "no_result": [], "verdict_withheld": []}
+    assert analysis.gate_under_labels(gate, clean) == gate
+    checked = 0
+    for key, val in (("exploratory", True), ("no_result", ["R3 dead"]), ("verdict_withheld", ["tripwire"])):
+        st = dict(clean, **{key: val})
+        out = analysis.gate_under_labels(gate, st)
+        assert all(r["may_touch_pass"] is False and key in r["reason"] for r in out["rows"])
+        assert all(r["may_touch_pass"] is True for r in gate["rows"]), "the input gate is not changed"
+        checked += 1
+    print(f"PASS gate under run labels: {checked} labels, each turns every row False")
+    assert checked == 3
 
 
 def test_r5_band_refuses_m_below_2():

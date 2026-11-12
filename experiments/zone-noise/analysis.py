@@ -5,7 +5,7 @@ hashes, thinning, cells and the cell vote of plan section 6 (E1, E2, E3, E5, spl
 verbatim copy of the frozen H6 `zone_counts_from` (plan A5, M3). It also holds the estimators and the decision rules
 of Q1-Q4 (plan section 2, E7) and the M5 simulation, as pure numpy/scipy functions that open no file; and the Q5 cut
 and cross-fit alarm count, the baseline B0 (section 9), the arithmetic of controls R3, R5, R6, R7, R8, R10 (section 8)
-and the PASS gate under "Unresolved at lock" U2. Importing it has no side effects.
+and the PASS gate (section 2 Q5, with amendment 1 H1). Importing it has no side effects.
 
 The run steps (section 12 steps 4-6) wire those functions into three commands:
   analysis.py --arm ref  --repo <root> --cohort <tsv> --positives <tsv> --s2a-dir <dir> --run-dir <dir> [--jobs N] [--restart]
@@ -953,7 +953,9 @@ R6_OFFSET_W = 0.23         # offset weight after the plant
 LABEL_PI = 0.9             # "cannot see a deletion" iff mean pi below 0.9
 BAND_FAMILY = 0.95         # per-check level 1 - 0.95^(1/c), c = 3 * K_ref rows
 R7_MAX_FIRE = 2            # R7 (ii): alive iff at most 2 positives fire
-U2_REASON = "Unresolved at lock U2: the R6 label is report only; the owner fixes the reading"
+LABEL_READING = "one mean over all planted samples of the row"  # amendment 1 H1 (owner, 2026-11-12, before S3)
+GATE_HOLDS = "every condition of the Q5 gate holds (amendment 1 H1)"
+GATE_LABELLED = "the run is labelled ({}): no row touches PASS"
 
 
 def _two_sided_power(mu, sd, cut):
@@ -1032,8 +1034,8 @@ def r6_cohort(q5, tables_by_cell, ids, ref_mask) -> dict:
     """R6 for every K_ref row and both directions (TEST plants with the REF constants of direction 1, REF plants with
     the TEST constants of direction 2). q5: the result of q5_cohort; tables_by_cell: {cell: {"k", "n", "k_plant",
     "n_plant"}, one value per sample in the order of ids}. A row is dead if either direction is outside its band.
-    The label "cannot see a deletion" is REPORT ONLY (U2): the mean pi and "below 0.9" under each reading (direction 1,
-    direction 2, one mean over all planted samples of the row); no decision is taken from it. K_ref empty: "no row"."""
+    The label "cannot see a deletion" is read as one mean of pi over all planted samples of the row (amendment 1 H1):
+    `labelled` is that mean below 0.9. The two one-direction means are printed, report only. K_ref empty: "no row"."""
     if q5.get("status") != "run":
         return {"status": "no row"}
     ids = list(ids)
@@ -1053,7 +1055,7 @@ def r6_cohort(q5, tables_by_cell, ids, ref_mask) -> dict:
             dirs[d] = r6_direction(t["k_plant"][scored], t["n_plant"][scored], t["k"][scored], t["n"][scored],
                                    c["b_ref"], c["s_star"], c["s_fit"], dq["cut"], level)
         pooled = float(np.mean(dirs["1"]["pi"] + dirs["2"]["pi"]))
-        label = {"report_only": True}
+        label = {"reading": LABEL_READING, "labelled": bool(pooled < LABEL_PI)}
         for key, mean_pi in (("direction_1", dirs["1"]["mean_pi"]), ("direction_2", dirs["2"]["mean_pi"]),
                              ("pooled", pooled)):
             label[key] = {"mean_pi": mean_pi, "below_0_9": bool(mean_pi < LABEL_PI)}
@@ -1163,11 +1165,23 @@ def r10_leave_out(z, carrier, ids=None) -> dict:
     }
 
 
-# ---------------------------------------------------------------- the PASS gate (section 2 Q5, with U2)
+# ---------------------------------------------------------------- the PASS gate (section 2 Q5, amendment 1 H1)
 
 MIDDLE_ROWS = ("B_P", "C_P", "B_T", "C_T", "BC")
 LAYOUT_KEYS = ("step", "zones", "middle", "border")   # the layout part of a q2_cascade result (hard_rows is not layout)
 NOT_APPLICABLE = "not applicable"
+
+
+def gate_under_labels(gate, status) -> dict:
+    """The PASS gate after the run's labels (section 10, R9): if the run is exploratory, has no result or a withheld
+    verdict, every row gets may_touch_pass False and the reason names the labels. Returns a new dict."""
+    labels = [n for n in ("exploratory", "no_result", "verdict_withheld") if status[n]]
+    out = json.loads(json.dumps(gate))
+    if labels:
+        for row in out["rows"]:
+            row["may_touch_pass"] = False
+            row["reason"] = GATE_LABELLED.format(", ".join(labels))
+    return out
 
 
 def _q4_word(q4_result):
@@ -1190,8 +1204,11 @@ def pass_gate(k_ref, final_hard, q5, r6, r7, q4_result, ref_layout, pooled_layou
     label readings, D row display-only if Q4 ended in D29, and for a middle row (B_P, C_P, B_T, C_T, BC) whether the
     reference-half layout equals the pooled one (A and D43: "not applicable"). q4_result: the dict returned by
     q4_decision (or its word "D43" / "D29"); ref_layout, pooled_layout: q2_cascade results (k_ref_rows(...)["layout"]
-    and the pooled cascade). may_touch_pass is False for every row (U2: the R6 label is report only; the owner fixes
-    the reading); this record has no path that returns True. K_ref empty: "no row"."""
+    and the pooled cascade). may_touch_pass is True only if every condition holds: in K_ref, hard in the final verdict,
+    A <= 4, the R6 band alive in both directions, R6 not labelled (one mean, amendment 1 H1), the R7 (i) band alive,
+    R7 (ii) alive, R7 (i) not labelled, not the D row under a Q4 of D29, and for a middle row the same layout on the
+    reference half as pooled. `reason` names the failed conditions. S5 sets every row to False when the run is
+    labelled (exploratory, no result, verdict withheld). K_ref empty: "no row"."""
     q4_word = _q4_word(q4_result)
     same_layout = _layout_key(ref_layout, "ref_layout") == _layout_key(pooled_layout, "pooled_layout")
     rows = []
@@ -1212,7 +1229,15 @@ def pass_gate(k_ref, final_hard, q5, r6, r7, q4_result, ref_layout, pooled_layou
         }
         for key in ("direction_1", "direction_2", "pooled"):
             cond[f"r6_label_{key}_below_0_9"] = bool(r6row["label"][key]["below_0_9"])
-        rows.append({"cell": cell, "conditions": cond, "may_touch_pass": False, "reason": U2_REASON})
+        cond["r6_labelled_cannot_see_deletion"] = bool(r6row["label"]["labelled"])
+        need = {"in_k_ref": True, "hard_final": True, "A_le_4": True, "r6_band_alive_direction_1": True,
+                "r6_band_alive_direction_2": True, "r6_labelled_cannot_see_deletion": False, "r7_i_band_alive": True,
+                "r7_ii_alive": True, "r7_label_cannot_see_deletion": False, "d_row_display_only": False}
+        failed = [k for k, want in need.items() if cond[k] is not want]
+        if cell in MIDDLE_ROWS and cond["ref_layout_equals_pooled"] is not True:
+            failed.append("ref_layout_equals_pooled")
+        rows.append({"cell": cell, "conditions": cond, "may_touch_pass": not failed,
+                     "reason": GATE_HOLDS if not failed else "fails: " + ", ".join(failed)})
     return {"status": "run" if rows else "no row", "rows": rows}
 
 
@@ -1249,9 +1274,9 @@ SIGN_CELLS = ("A", "B_T", "C_T", "D43")
 SHARING_PAIRS = {"T": ("B_T", "C_T"), "P": ("B_P", "C_P")}
 M5_RERUN_COHORTS = 2000
 STOP_STATUS = 2
-PASS_SENTENCE = ("No row may touch PASS by this record until the owner fixes the reading of the R6 label "
-                 "(Unresolved at lock U2).")
-U1_NOTE = ("the plan does not say what follows a failed M5 rerun (Unresolved at lock U1): the run stops here for a "
+PASS_SENTENCE = ("A row may touch PASS only if every condition of the Q5 gate holds (section 2 Q5; the R6 label read as "
+                 "one mean over all planted samples of the row, amendment 1 H1): see the PASS gate lines.")
+U1_NOTE = ("no freeze, back to the owner (amendment 1 H2; Unresolved at lock U1): the run stops here for a "
            "look by the owner")
 # result.json: every top-level block carries the three labels of the status object (plan R9 and section 10)
 RESULT_BLOCKS = ("checks", "Q1", "cells", "Q2", "Q3", "Q4", "Q5", "B0", "R5", "R6", "R7", "R8", "R10", "pass_gate", "ends",
@@ -2789,9 +2814,10 @@ def _s5_lines(blocks, meta, exploratory):
     if r6.get("status") == "run":
         for c, row in r6["rows"].items():
             lab = row["label"]
-            lines.append(f"{tag} R6 {c}: band {'alive' if row['alive'] else 'DEAD'}; label 'cannot see a deletion' (report only, "
-                         f"three readings): direction 1 {lab['direction_1']['below_0_9']}, direction 2 "
-                         f"{lab['direction_2']['below_0_9']}, one mean {lab['pooled']['below_0_9']}")
+            lines.append(f"{tag} R6 {c}: band {'alive' if row['alive'] else 'DEAD'}; label 'cannot see a deletion' "
+                         f"({LABEL_READING}, amendment 1 H1): {lab['labelled']} (mean pi {lab['pooled']['mean_pi']:.3f}); "
+                         f"report only: direction 1 {lab['direction_1']['below_0_9']}, direction 2 "
+                         f"{lab['direction_2']['below_0_9']}")
     r7 = blocks["R7"]
     lines.append(f"{tag} R7 (recomputed from the tables): " + (", ".join(
         f"{c} {'alive' if r7['rows'][c]['alive'] else 'DEAD'}" for c in r7["rows"]) + f"; right claim alive "
@@ -2904,6 +2930,7 @@ def run_s5(args):
     lines = _status_lines(status) + [f"S5: {n}" for n in notes]
     if blocks is not None:
         blocks["ends"] = _with_label_ends(blocks["ends"], status)
+        blocks["pass_gate"] = gate_under_labels(blocks["pass_gate"], status)
         result.update(meta)
         result.update(label_blocks(blocks, status))
         lines += _s5_lines(blocks, meta, status["exploratory"])

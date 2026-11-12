@@ -1365,14 +1365,20 @@ def test_s5_healthy(chain1):
     readings = 0
     for c in k_ref:
         lab = v["R6"]["rows"][c]["label"]
-        assert lab["report_only"] is True
+        assert lab["reading"] == analysis.LABEL_READING and lab["labelled"] is lab["pooled"]["below_0_9"]
         for key in ("direction_1", "direction_2", "pooled"):
             assert isinstance(lab[key]["below_0_9"], bool)
             readings += 1
         assert f"S5 R6 {c}: band" in r.stdout
     gate = v["pass_gate"]["rows"]
     assert [g["cell"] for g in gate] == k_ref
-    assert all(g["may_touch_pass"] is False and g["reason"] == analysis.U2_REASON for g in gate)
+    for g in gate:
+        c = g["conditions"]
+        ok = bool(c["in_k_ref"] and c["hard_final"] and c["A_le_4"] and c["r6_band_alive_direction_1"]
+                    and c["r6_band_alive_direction_2"] and not c["r6_labelled_cannot_see_deletion"]
+                    and c["r7_i_band_alive"] and c["r7_ii_alive"] and not c["r7_label_cannot_see_deletion"]
+                    and not c["d_row_display_only"] and c["ref_layout_equals_pooled"] in (True, "not applicable"))
+        assert g["may_touch_pass"] is ok and (g["reason"] == analysis.GATE_HOLDS) is ok
     assert analysis.PASS_SENTENCE in r.stdout
     hard = v["Q2"]["hard_rows"]
     assert sorted(v["R8"]) == sorted(hard) and sorted(v["R10"]) == sorted(hard)
@@ -1399,7 +1405,7 @@ def test_s5_healthy(chain1):
     assert "S5 binomial prediction (report only)" in r.stdout
     print(f"ARMS S5 healthy: exit 0 with the cohort table and the BAM directory moved away; {len(LABELLED_BLOCKS)} labelled "
           f"blocks present; K_ref {k_ref}; A = {q5['A']} ({want}); B0 {q5['B0']['count']}; R6 label readings {readings} "
-          f"({len(k_ref)} rows x 3); PASS gate rows {len(gate)}, all may_touch_pass false with the U2 reason; pooled hard rows "
+          f"({len(k_ref)} rows x 3); PASS gate rows {len(gate)}, may_touch_pass {[g['may_touch_pass'] for g in gate]} as the conditions give; pooled hard rows "
           f"{hard}; ends {len(v['ends'])}; R7 recomputed equals S4's; per-sample check {nodes} nodes, 0 violations; "
           f"binomial prediction {bp_ok} cells (chi-square bound at s = 1, m = 35: {chi2_s1:.4f}; within the bar "
           f"{sum(bp['cells'][c]['within_bar'] for c in analysis.CELL_ORDER)} of 9)")
