@@ -1,0 +1,12 @@
+t_sd R 1.0 k 1 per-sample alarm rate 0.689 %
+t_sd R 1.0 k 4 per-sample alarm rate 0.561 %
+t_sd R 1.2 k 1 per-sample alarm rate 0.988 %
+t_sd R 1.2 k 4 per-sample alarm rate 0.981 %
+t_sd R 1.4 k 1 per-sample alarm rate 1.003 %
+t_sd R 1.4 k 4 per-sample alarm rate 0.987 %
+t_rob R 1.0 k 1 per-sample alarm rate 0.438 %
+t_rob R 1.0 k 4 per-sample alarm rate 0.257 %
+t_rob R 1.2 k 1 per-sample alarm rate 0.862 %
+t_rob R 1.2 k 4 per-sample alarm rate 0.741 %
+t_rob R 1.4 k 1 per-sample alarm rate 0.989 %
+t_rob R 1.4 k 4 per-sample alarm rate 0.937 %

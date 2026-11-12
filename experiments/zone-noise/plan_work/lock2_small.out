@@ -1,0 +1,15 @@
+== M5: probability that a CORRECT implementation passes all 11 bands, given the 2,000-cohort means of lock_m5.out as truth
+200 cohorts per setting: P(all 11 bands pass) at voters/gene-blind 0.88 0.90 0.95 1.00 = [np.float64(0.587), np.float64(0.995), np.float64(1.0), np.float64(0.993)]
+2000 cohorts per setting: P(all 11 bands pass) at voters/gene-blind 0.88 0.90 0.95 1.00 = [np.float64(0.991), np.float64(1.0), np.float64(1.0), np.float64(1.0)]
+== A4/R3: per-sample threshold max(5*sqrt(r(1-r)/n_gb), FLOOR); healthy false-stop probability, binomial dispersion only
+   (all 9 cells at the same true r, 147 samples each, n_gb = the gene-blind means of section 3; the worst cell is E at r about 0.985)
+floor 0.0: {0.88: np.float64(0.0035), 0.92: np.float64(0.0056), 0.96: np.float64(0.0122), 0.98: np.float64(0.0323), 0.99: np.float64(0.0732), 0.995: np.float64(0.176), 0.999: np.float64(0.823)}
+floor 0.03: {0.88: np.float64(0.0035), 0.92: np.float64(0.0056), 0.96: np.float64(0.0122), 0.98: np.float64(0.0323), 0.99: np.float64(0.0486), 0.995: np.float64(0.036), 0.999: np.float64(0.0006)}
+floor 0.06: {0.88: np.float64(0.0035), 0.92: np.float64(0.0053), 0.96: np.float64(0.0082), 0.98: np.float64(0.0074), 0.99: np.float64(0.0015), 0.995: np.float64(0.0001), 0.999: np.float64(0.0)}
+floor 0.06: maximum over true r in 0.88-1.00 (step 0.0025): 0.0251 at r = 0.9850; at r 0.88-0.96 at most 0.0110
+n_gb 103: the 0.06 floor binds (5 SD < 0.06) for r >= 0.9850
+n_gb 218: the 0.06 floor binds (5 SD < 0.06) for r >= 0.9680
+n_gb 567: the 0.06 floor binds (5 SD < 0.06) for r >= 0.9105
+== R7(i) predicted misses of 17 with an offset difference d = b_pos - b_ref: mu = (-sqrt(n)/3 + d)/s*, k = 4 cut 3.354
+A s*=1.2: {-1.88: 0.5, -0.43: 4.4, 0.0: 6.7, 0.43: 9.1, 1.88: 15.5}
+C_T s*=1.2: {-1.88: 0.0, -0.43: 0.8, 0.0: 1.7, 0.43: 3.1, 1.88: 10.7}

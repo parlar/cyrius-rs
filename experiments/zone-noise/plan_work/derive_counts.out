@@ -1,0 +1,64 @@
+== [C1] folders / BAMs / JSONs in exp-H8/runs
+211 210 210
+== [C2] plain by label 148 ; with BAM+JSON 147 {'EUR': 23, 'AMR': 34, 'EAS': 12, 'AFR': 49, 'SAS': 29} ; missing ['HG02738']
+== [C3] non-plain by (d6_genes,d7ex9_units) {(1, 0): 17, (2, 0): 2, (3, 0): 11, (3, 1): 18, (5, 3): 4, (4, 2): 11}
+== [C4] split: REF 77 TEST 70 {('EUR', 'REF'): 10, ('EUR', 'TEST'): 13, ('AMR', 'REF'): 19, ('EAS', 'REF'): 5, ('EAS', 'TEST'): 7, ('AMR', 'TEST'): 15, ('AFR', 'TEST'): 25, ('AFR', 'REF'): 24, ('SAS', 'REF'): 19, ('SAS', 'TEST'): 10}
+   units with 2+ plain: 0 ; sha256(plan_split.tsv)[:16] = c2a2a024eb61839a ; sha256(cohort_candidates.tsv)[:16] = b629ac9fce5f07ab
+   half = parity of sha256(unit)[0] for every sample: True ; removing any one sample moves 0 others (the half depends on the unit alone)
+== [C5] sites in file 117 ; sites per cell {'A': 6, 'B_T': 31, 'C_T': 34, 'B_P': 29, 'C_P': 36, 'BC': 65, 'D43': 43, 'D29': 29, 'E': 14}
+== [C6] probe sites -> cells
+   2 42123213 ['none']
+   3 42125946 ['A']
+   8 42126658 ['A']
+   9 42127634 ['B_T', 'B_P', 'BC']
+   37 42128012 ['B_T', 'B_P', 'BC']
+   38 42128406 ['B_T', 'C_P', 'BC']
+   39 42128433 ['B_T', 'C_P', 'BC']
+   40 42128542 ['C_T', 'C_P', 'BC']
+   73 42129779 ['C_T', 'C_P', 'BC']
+   74 42130469 ['D43', 'D29']
+   82 42130809 ['D43', 'D29']
+   83 42131016 ['D43', 'E']
+   96 42131145 ['D43', 'E']
+   97 42131528 ['D43', 'D29']
+   116 42132017 ['D43', 'D29']
+== [C7] positives (1,0) with BAM: 17
+== [C8] VCF records 930 ; samples 232 ; records at the 14 tract positions: 0 ; records inside 42131016-42131222: 6
+   single-base sites with a D7-base ALT carrier (site: total, in147): {3: (1, 1), 5: (29, 21), 24: (1, 1), 38: (1, 1), 39: (1, 1), 52: (1, 1), 79: (5, 4)}
+   carriers of a D7-type allele in cell A : 22 REF 15 TEST 7
+   carriers of a D7-type allele in cell B_T : 3 REF 2 TEST 1
+   carriers of a D7-type allele in cell C_T : 1 REF 0 TEST 1
+   carriers of a D7-type allele in cell B_P : 1 REF 0 TEST 1
+   carriers of a D7-type allele in cell C_P : 3 REF 2 TEST 1
+   carriers of a D7-type allele in cell BC : 4 REF 2 TEST 2
+   carriers of a D7-type allele in cell D43 : 4 REF 1 TEST 3
+   carriers of a D7-type allele in cell D29 : 4 REF 1 TEST 3
+   carriers of a D7-type allele in cell E : 0 REF 0 TEST 0
+== [C9] control depth D_s (counter's flags) and gene-blind overlap counts, 147 plain, 30x-thinned
+   D_s min 33.13 p10 36.77 median 41.04 max 64.16 ; below 30: 0
+    REF 77
+     A    n30 mean  220.5 q10  202.6 CV 0.063 | native CV 0.160
+     B_T  n30 mean  236.8 q10  219.0 CV 0.069 | native CV 0.156
+     C_T  n30 mean  361.4 q10  337.0 CV 0.059 | native CV 0.149
+     B_P  n30 mean  183.0 q10  166.6 CV 0.077 | native CV 0.155
+     C_P  n30 mean  396.1 q10  367.6 CV 0.057 | native CV 0.151
+     BC   n30 mean  564.1 q10  533.0 CV 0.050 | native CV 0.148
+     D43  n30 mean  381.6 q10  355.6 CV 0.055 | native CV 0.146
+     D29  n30 mean  336.0 q10  309.6 CV 0.057 | native CV 0.147
+     E    n30 mean  102.5 q10   89.6 CV 0.100 | native CV 0.160
+    TEST 70
+     A    n30 mean  216.2 q10  192.0 CV 0.072 | native CV 0.161
+     B_T  n30 mean  239.3 q10  218.0 CV 0.069 | native CV 0.152
+     C_T  n30 mean  366.8 q10  340.0 CV 0.060 | native CV 0.150
+     B_P  n30 mean  184.5 q10  164.6 CV 0.087 | native CV 0.155
+     C_P  n30 mean  400.5 q10  369.9 CV 0.060 | native CV 0.150
+     BC   n30 mean  570.1 q10  529.9 CV 0.052 | native CV 0.147
+     D43  n30 mean  383.2 q10  352.9 CV 0.057 | native CV 0.145
+     D29  n30 mean  337.0 q10  310.0 CV 0.060 | native CV 0.145
+     E    n30 mean  103.9 q10   88.9 CV 0.115 | native CV 0.163
+   (1,0) positives: D_s min 35.77 max 56.81
+== [C10] constants in cnv_hybrid.rs
+['3:const REP_END_POSITION: usize = 3;', '4:const EXON9_END_POSITION: usize = 9;', '5:const INTRON4_BP_POSITION: usize = 40;', '6:const INTRON1_BP_POSITION: usize = 74;']
+== [C11] identity checks on headers and read names (no base looked at)
+   BAMs checked 164 ; @RG SM != sample id: 0
+   read names in chr22:42127600-42130500: 89216 ; names present in more than one sample: 0

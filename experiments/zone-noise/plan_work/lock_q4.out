@@ -1,0 +1,7 @@
+c_E at m_ref=77: 4.1215
+40000 made-up cohorts per setting; null = no carrier; 'old rule' = cut 3.58 with the same fitted constants
+s=1.0: null fire rate 0.0044 (old cut 3.58: 0.0398); planted carrier: carrier's own |z'|>c_E 0.732; any sample fires 0.733; closed form 1-Phi(c_E-5/s) 0.810
+s=1.2: null fire rate 0.0223 (old cut 3.58: 0.1149); planted carrier: carrier's own |z'|>c_E 0.510; any sample fires 0.515; closed form 1-Phi(c_E-5/s) 0.518
+s=1.4: null fire rate 0.0336 (old cut 3.58: 0.1350); planted carrier: carrier's own |z'|>c_E 0.314; any sample fires 0.327; closed form 1-Phi(c_E-5/s) 0.291
+s=1.5: null fire rate 0.0364 (old cut 3.58: 0.1376); planted carrier: carrier's own |z'|>c_E 0.243; any sample fires 0.260; closed form 1-Phi(c_E-5/s) 0.215
+s=1.6: null fire rate 0.0364 (old cut 3.58: 0.1384); planted carrier: carrier's own |z'|>c_E 0.196; any sample fires 0.215; closed form 1-Phi(c_E-5/s) 0.160

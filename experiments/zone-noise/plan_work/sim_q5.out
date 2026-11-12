@@ -1,0 +1,19 @@
+R 1.0 k 2 fit/test sizes 70,60: per-sample rate 0.291%  mean A 0.38  P(A>=5) 0.0000 P(A>=6) 0.0000 P(A>=7) 0.0000
+R 1.0 k 2 fit/test sizes 77,70: per-sample rate 0.326%  mean A 0.48  P(A>=5) 0.0002 P(A>=6) 0.0000 P(A>=7) 0.0000
+R 1.0 k 4 fit/test sizes 70,60: per-sample rate 0.202%  mean A 0.26  P(A>=5) 0.0000 P(A>=6) 0.0000 P(A>=7) 0.0000
+R 1.0 k 4 fit/test sizes 77,70: per-sample rate 0.247%  mean A 0.36  P(A>=5) 0.0001 P(A>=6) 0.0000 P(A>=7) 0.0000
+R 1.3 k 2 fit/test sizes 70,60: per-sample rate 0.842%  mean A 1.09  P(A>=5) 0.0138 P(A>=6) 0.0034 P(A>=7) 0.0008
+R 1.3 k 2 fit/test sizes 77,70: per-sample rate 0.903%  mean A 1.33  P(A>=5) 0.0276 P(A>=6) 0.0092 P(A>=7) 0.0027
+R 1.3 k 4 fit/test sizes 70,60: per-sample rate 0.794%  mean A 1.03  P(A>=5) 0.0099 P(A>=6) 0.0028 P(A>=7) 0.0011
+R 1.3 k 4 fit/test sizes 77,70: per-sample rate 0.855%  mean A 1.26  P(A>=5) 0.0180 P(A>=6) 0.0055 P(A>=7) 0.0014
+R 1.5 k 2 fit/test sizes 70,60: per-sample rate 0.944%  mean A 1.23  P(A>=5) 0.0301 P(A>=6) 0.0116 P(A>=7) 0.0045
+R 1.5 k 2 fit/test sizes 77,70: per-sample rate 0.965%  mean A 1.42  P(A>=5) 0.0413 P(A>=6) 0.0180 P(A>=7) 0.0079
+R 1.5 k 4 fit/test sizes 70,60: per-sample rate 0.935%  mean A 1.21  P(A>=5) 0.0232 P(A>=6) 0.0080 P(A>=7) 0.0032
+R 1.5 k 4 fit/test sizes 77,70: per-sample rate 0.964%  mean A 1.42  P(A>=5) 0.0330 P(A>=6) 0.0135 P(A>=7) 0.0046
+-- 2% hidden conversions (shift 4), k=4, 70/60
+  alarms incl converted samples: mean 2.0 P(A>=5) 0.057 P(A>=7) 0.006
+-- operating curve of the alarm count: test spread inflated (true rate 2,3,4%) approximated by R_test/R_ref
+  spread x1.0: rate 0.68% (test side) ; P(A>=5) 0.003 P(A>=7) 0.000
+  spread x1.1: rate 1.59% (test side) ; P(A>=5) 0.013 P(A>=7) 0.001
+  spread x1.18: rate 2.72% (test side) ; P(A>=5) 0.046 P(A>=7) 0.005
+  spread x1.3: rate 5.27% (test side) ; P(A>=5) 0.243 P(A>=7) 0.068
