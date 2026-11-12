@@ -185,8 +185,8 @@ fn feature_flags_json(features: &FeatureFlags) -> serde_json::Value {
     serde_json::to_value(features).expect("FeatureFlags is a struct of bools")
 }
 
-/// The JSON `Evidence` value for a finished call. Any error (or a panic inside the
-/// block) becomes `{"status": "error", "error": ...}`; the call is never touched.
+/// The JSON `Evidence` value for a finished call. Any error, and any panic anywhere in
+/// the evidence code, becomes `{"status": "error", "error": ...}`; the call is never touched.
 fn evidence_json(
     call: &D6Call,
     bam_name: &str,
@@ -195,30 +195,34 @@ fn evidence_json(
     snp_db: &SnpLookup,
 ) -> serde_json::Value {
     use cyrius_rs::caller::evidence;
-    let err = |m: String| serde_json::json!({"status": "error", "error": m});
-    let (numbers, d6, d7) = match evidence::numbers(bam_name, reference, index, snp_db) {
-        Ok(x) => x,
-        Err(m) => {
-            log::warn!("Evidence block failed: {}", m);
-            return err(m);
+    let work = || -> Result<serde_json::Value, String> {
+        let (numbers, d6, d7) = evidence::numbers(bam_name, reference, index, snp_db)?;
+        let view = evidence::CallView {
+            total_cn: call.total_cn,
+            cnv_group: call.cnv_group.as_deref(),
+            spacer_cn: call.spacer_cn,
+            cnv_consensus: call.cnv_consensus.as_deref(),
+            exon9_cn: call.exon9_cn,
+            genotype: call.genotype.as_deref(),
+            total_cn_raw: call.total_cn_raw,
+        };
+        Ok(evidence::block(&view, &numbers, &d6, &d7, &evidence::frozen()))
+    };
+    let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
+        Ok(r) => r,
+        Err(payload) => {
+            let msg = payload
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "unknown panic".to_string());
+            Err(format!("evidence code panicked: {msg}"))
         }
     };
-    let view = evidence::CallView {
-        total_cn: call.total_cn,
-        cnv_group: call.cnv_group.as_deref(),
-        spacer_cn: call.spacer_cn,
-        cnv_consensus: call.cnv_consensus.as_deref(),
-        exon9_cn: call.exon9_cn,
-        genotype: call.genotype.as_deref(),
-        total_cn_raw: call.total_cn_raw,
-    };
-    let frozen = evidence::frozen();
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        evidence::block(&view, &numbers, &d6, &d7, &frozen)
-    })) {
-        Ok(v) => v,
-        Err(_) => err("evidence block panicked".to_string()),
-    }
+    result.unwrap_or_else(|m| {
+        log::warn!("Evidence block failed: {}", m);
+        serde_json::json!({"status": "error", "error": m})
+    })
 }
 
 /// `Phase_pairs_truncated`: `null` when the phase step did not run, otherwise
