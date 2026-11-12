@@ -412,3 +412,21 @@ V3-S3 (A4: the 3.1 % is in `pw/lock3_r3.out` part 1), V3-S4 (S0 does not list `p
 V3-S5 (section 10 is silent on a dead R7 (ii) and words R9 two ways), V3-S6 (S4 does not name R3, R4, R5 and the tripwire on TEST; S1 "or stop"),
 V3-S7 (A2 names no region for the read-name check; A8 defines neither "duplicate fraction" nor "2 SE"), V3-S8 (three helper scripts read the site file and
 the bed from the main checkout, identical today), V3-S9 (three small descriptive numbers), V3-S10 (M3: the input is one [D6 names, D7 names] pair per site).
+
+## Owner decisions at handback (2026-11-12, before S3)
+
+Written before S3: no sample has been counted by allele (S2a only, gene-blind). The owner took the six proposals of the
+handback ("1", 2026-11-12). This section is allowed by "Unresolved at lock" ("The owner may lift U2 or U3 by a decision
+written into this record before S3"). No owner number of the sign-off changes. Where this section and the text above
+disagree, this section governs. Handback evidence: `/home/parlar_ai/zone-noise-run/handback/`.
+
+| # | Point | Decision |
+|---|---|---|
+| H1 | U2: over which samples the R6 label "cannot see a deletion" takes its mean `pi` | **One mean over all planted samples of the row**: the `pi` of direction 1 (TEST plants, REF constants) and of direction 2 (REF plants, TEST constants) together. A row with that mean below 0.9 is labelled. The two one-direction means are printed, report only. With this reading U2 is lifted: the PASS gate of Q5 is computed as section 2 states it, and a row may touch PASS only if every condition there holds, with R6 alive = band alive in both directions and not labelled (this reading), and R7 alive = R7 (i) band alive, R7 (ii) alive and R7 (i) not labelled. |
+| H2 | U1: what follows a stop at S3 that no bug in code explains (lower tripwire, R5 lower edge, failed M5 rerun, or any other S3 stop) | **No freeze. The run goes back to the owner.** The stop stays in `ref_results.json` for good. S4 may then run only with `--s3-stops-accepted "<owner's reason>"`, and S5 keeps the labels the code gives (R3, R4: "no result"; tripwire, R5, other: "verdict withheld"). A stop that a bug in code explains is answered once as section 12 step 4 says. |
+| H3 | Smoke count at S4 | **Used.** `--arm test --smoke-count`: before `started`, the binary S4 is about to use recounts the first REF sample in use; its names file must have the sha256 recorded at S3. The output is discarded. This is the one exception to "each refuses a sample of the other group"; no TEST sample is opened by it. |
+| H4 | R6 plant on carriers | **The plant is applied to every plain sample of each half, carriers included**, as written ("the plain samples of each half"). The constants are fitted on the fit half's non-carriers, as written. |
+| H5 | Row D in Q2 | **In Q2, "D" is D43**, the Q4 default, the same row as in K_ref (Q5: "row D is D43"). If Q4 ends in D29, the D row is display-only (Q5); Q2's "the idea ends" is still read on D43. |
+| H6 | The BAMs S3 and S4 read are the ones S2a checked | **Pinned.** `experiments/zone-noise/bam_pins.sha256` holds the sha256 of the 164 BAMs and their indexes (328 lines; file sha256 starts `b6a8c435c7d9da89`), written at handback from the files S2a read. Before S3 and before S4: `sha256sum -c --quiet experiments/zone-noise/bam_pins.sha256` in the worktree must print nothing; otherwise stop. |
+| H7 | The seal lives in one working copy (R9) | S4 runs once, in `/home/parlar_ai/dev/cyrius-rs-zone-noise`, with the documented command. After `started` nothing under `experiments/zone-noise` is reset, cleaned, stashed or checked out, and no other worktree or clone of the freeze runs `--arm test`. The committed ledger is the evidence. |
+| H8 | Control M1 could not see a dropped reverse-strand D6 set (found at handback by a deliberate break) | Fixed before S3 in `9ea041b`: case `mq20_d6` is on the reverse strand (still 4,448 cases); test `test_m1_strand_cover` checks that every site and locus has a lone read of each (base, strand) class. |
