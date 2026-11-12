@@ -117,7 +117,8 @@ def test_c4_cyrius_rs_change_fails_other_ok(rm, env):
 
 def test_check_cli_exit_codes(rm, env):
     base = ["check", "--pins", str(env["pins"]), "--q-samples", str(env["q"]), "--q-sha256", env["q_sha"],
-            "--ledger", str(env["ledger"]), "--repo", str(env["repo"]), "--base", env["base"]]
+            "--ledger", str(env["ledger"]), "--repo", str(env["repo"]), "--base", env["base"],
+            "--out", str(env["ledger"].parent / "check_out_absent")]  # not the real out/, committed after the run
     assert rm.main(base) == 0
     env["ledger"].write_text("started\tx\ty\tz\n")
     assert rm.main(base) == 1
