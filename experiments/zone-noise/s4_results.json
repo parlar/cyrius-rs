@@ -1,0 +1,276 @@
+{
+ "R7": {
+  "cut": 3.3306364207858916,
+  "level": 0.005683044988048058,
+  "n_flagged_any_row": 17,
+  "n_positives": 17,
+  "right_claim": {
+   "alive": true,
+   "fired": [],
+   "n_fire": 0
+  },
+  "rows": {
+   "A": {
+    "alive": true,
+    "expected_misses": 2.279033184348825,
+    "flags": 11,
+    "hi": 17,
+    "label_cannot_see_deletion": true,
+    "lo": 10,
+    "mean_pi": 0.8659392244500691,
+    "min_ratio": 0.5512991079763445
+   },
+   "BC": {
+    "alive": true,
+    "expected_misses": 0.27880036551413645,
+    "flags": 17,
+    "hi": 17,
+    "label_cannot_see_deletion": false,
+    "lo": 15,
+    "mean_pi": 0.9835999784991685,
+    "min_ratio": 1.2286328724061835
+   },
+   "D43": {
+    "alive": true,
+    "expected_misses": 0.1294990936070166,
+    "flags": 17,
+    "hi": 17,
+    "label_cannot_see_deletion": false,
+    "lo": 15,
+    "mean_pi": 0.9923824062584108,
+    "min_ratio": 1.3472164886119495
+   }
+  },
+  "status": "run"
+ },
+ "ledger": "finished",
+ "m_test": 70,
+ "noise_counts": {
+  "same_as_s3": true,
+  "sha256": "ee5668f9d603e7851594de519425039a5ca5ad8a3b493d8d4bfeffaf402fd47f",
+  "source": "saved copy"
+ },
+ "results": {
+  "R3": {
+   "A": {
+    "above_1": [],
+    "alive": true,
+    "below_median": [],
+    "m_plain": 70,
+    "m_positive": 0,
+    "median": 0.9733195719742804,
+    "median_in_range": true,
+    "positives_median_ratio": null
+   },
+   "BC": {
+    "above_1": [],
+    "alive": true,
+    "below_median": [],
+    "m_plain": 70,
+    "m_positive": 0,
+    "median": 1.0,
+    "median_in_range": true,
+    "positives_median_ratio": null
+   },
+   "B_P": {
+    "above_1": [],
+    "alive": true,
+    "below_median": [],
+    "m_plain": 70,
+    "m_positive": 0,
+    "median": 1.0,
+    "median_in_range": true,
+    "positives_median_ratio": null
+   },
+   "B_T": {
+    "above_1": [],
+    "alive": true,
+    "below_median": [],
+    "m_plain": 70,
+    "m_positive": 0,
+    "median": 1.0,
+    "median_in_range": true,
+    "positives_median_ratio": null
+   },
+   "C_P": {
+    "above_1": [],
+    "alive": true,
+    "below_median": [],
+    "m_plain": 70,
+    "m_positive": 0,
+    "median": 1.0,
+    "median_in_range": true,
+    "positives_median_ratio": null
+   },
+   "C_T": {
+    "above_1": [],
+    "alive": true,
+    "below_median": [],
+    "m_plain": 70,
+    "m_positive": 0,
+    "median": 1.0,
+    "median_in_range": true,
+    "positives_median_ratio": null
+   },
+   "D29": {
+    "above_1": [],
+    "alive": true,
+    "below_median": [],
+    "m_plain": 70,
+    "m_positive": 0,
+    "median": 1.0,
+    "median_in_range": true,
+    "positives_median_ratio": null
+   },
+   "D43": {
+    "above_1": [],
+    "alive": true,
+    "below_median": [],
+    "m_plain": 70,
+    "m_positive": 0,
+    "median": 1.0,
+    "median_in_range": true,
+    "positives_median_ratio": null
+   },
+   "E": {
+    "above_1": [],
+    "alive": true,
+    "below_median": [],
+    "m_plain": 70,
+    "m_positive": 0,
+    "median": 1.0,
+    "median_in_range": true,
+    "positives_median_ratio": null
+   }
+  },
+  "R4": {
+   "differing_pairs": 0,
+   "pairs_checked": 1260
+  },
+  "R5": {
+   "A": {
+    "hi": 1.2686582297083926,
+    "lo": 0.7450082357876234,
+    "m": 70,
+    "sd": 1.0695043246090614,
+    "stop": false,
+    "verdict": "alive"
+   },
+   "BC": {
+    "hi": 1.2686582297083926,
+    "lo": 0.7450082357876234,
+    "m": 70,
+    "sd": 1.1505607060945255,
+    "stop": false,
+    "verdict": "alive"
+   },
+   "B_P": {
+    "hi": 1.2686582297083926,
+    "lo": 0.7450082357876234,
+    "m": 70,
+    "sd": 0.9434400322151494,
+    "stop": false,
+    "verdict": "alive"
+   },
+   "B_T": {
+    "hi": 1.2686582297083926,
+    "lo": 0.7450082357876234,
+    "m": 70,
+    "sd": 1.0094282057413417,
+    "stop": false,
+    "verdict": "alive"
+   },
+   "C_P": {
+    "hi": 1.2686582297083926,
+    "lo": 0.7450082357876234,
+    "m": 70,
+    "sd": 1.127095414445025,
+    "stop": false,
+    "verdict": "alive"
+   },
+   "C_T": {
+    "hi": 1.2686582297083926,
+    "lo": 0.7450082357876234,
+    "m": 70,
+    "sd": 1.1373329824833955,
+    "stop": false,
+    "verdict": "alive"
+   },
+   "D29": {
+    "hi": 1.2686582297083926,
+    "lo": 0.7450082357876234,
+    "m": 70,
+    "sd": 1.1155089721730571,
+    "stop": false,
+    "verdict": "alive"
+   },
+   "D43": {
+    "hi": 1.2686582297083926,
+    "lo": 0.7450082357876234,
+    "m": 70,
+    "sd": 1.1808761213563401,
+    "stop": false,
+    "verdict": "alive"
+   },
+   "E": {
+    "hi": 1.2686582297083926,
+    "lo": 0.7450082357876234,
+    "m": 70,
+    "sd": 1.029699730245544,
+    "stop": false,
+    "verdict": "alive"
+   }
+  },
+  "tripwire": {
+   "A": {
+    "fires": false,
+    "value": 1.2574752271410823
+   },
+   "BC": {
+    "fires": false,
+    "value": 1.1563958553933575
+   },
+   "B_P": {
+    "fires": false,
+    "value": 1.2750757168780589
+   },
+   "B_T": {
+    "fires": false,
+    "value": 1.1817623299768847
+   },
+   "C_P": {
+    "fires": false,
+    "value": 1.3391220195145797
+   },
+   "C_T": {
+    "fires": false,
+    "value": 1.3384565971340758
+   },
+   "D29": {
+    "fires": false,
+    "value": 1.4467967188430813
+   },
+   "D43": {
+    "fires": false,
+    "value": 1.4658330955832246
+   },
+   "E": {
+    "fires": false,
+    "value": 1.2890677795406718
+   }
+  }
+ },
+ "s3_stops_accepted": null,
+ "sha256": {
+  "extras_test.tsv": "46d106a897ffa8edc38d9f7233098b8a047b82d817016d16e5da1b81f22ad769",
+  "tables_test.tsv": "e23ab0369871e0bd9960adf138768e96172fe570885bc852dced1707f1905277"
+ },
+ "smoke_count": {
+  "note": "departs from the plan sentence 'each refuses a sample of the other group': owner's explicit choice",
+  "sample": "HG00097",
+  "used": true
+ },
+ "stage": "S4",
+ "stops": [],
+ "table_problems": 0
+}
