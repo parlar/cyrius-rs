@@ -903,6 +903,18 @@ mod tests {
         assert!(!judged_rule(k2, n2, &f).unwrap().1);
     }
 
+    #[test]
+    fn judged_rule_is_strict_at_the_cut() {
+        // does_not_fit is |z'| > cut: a z' that lands exactly on the cut still fits.
+        let mut f = frozen();
+        let (k, n) = (300usize, 400usize);
+        let (zp, _) = judged_rule(k, n, &f).unwrap();
+        f.cut = zp.abs();
+        assert_eq!(judged_rule(k, n, &f).unwrap().1, false, "|z'| == cut must fit, not fail");
+        f.cut = zp.abs() - 1e-9;
+        assert_eq!(judged_rule(k, n, &f).unwrap().1, true, "|z'| just above the cut must not fit");
+    }
+
     // ---- Task 3: predicate, coverage, rows
 
     fn plain_view() -> CallView<'static> {
