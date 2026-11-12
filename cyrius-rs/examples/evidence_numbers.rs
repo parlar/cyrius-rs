@@ -12,10 +12,7 @@
 use clap::Parser;
 use cyrius_rs::caller::evidence::{self, CellNumbers};
 use cyrius_rs::data;
-use cyrius_rs::depth_calling::utilities::{
-    get_snp_position, header_contig_names, header_has_chr_prefix, open_alignment_file_with_index,
-};
-use rust_htslib::bam::Read;
+use cyrius_rs::depth_calling::utilities::{get_snp_position, header_contig_names, header_has_chr_prefix};
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 use std::process::ExitCode;
@@ -54,41 +51,28 @@ fn run(args: &Args) -> Result<Value, String> {
         .map_err(|e| format!("cannot read the header of {}: {e}", args.bam))?;
     let genome = if header_has_chr_prefix(&contigs) { "chr38" } else { "38" };
     let db = get_snp_position(data::SNP_FILE, genome, None);
-    match args.q {
+    let (bam, reference, index) = (args.bam.as_str(), args.reference.as_deref(), args.index.as_deref());
+    let (depth, q, c) = match args.q {
+        // `numbers`: the depth step, then `numbers_at_q` at the measured q.
         None => {
-            let (n, d6, d7) =
-                evidence::numbers(&args.bam, args.reference.as_deref(), args.index.as_deref(), &db)?;
-            Ok(json!({
-                "depth": n.depth,
-                "q": n.q,
-                "cells": cells_json(&n.cells),
-                "sites_without_reads_d43": n.sites_without_reads_d43,
-                "d6_sizes": sizes(&d6),
-                "d7_sizes": sizes(&d7),
-            }))
+            let (n, d6, d7) = evidence::numbers(bam, reference, index, &db)?;
+            let c = evidence::CountsAtQ { cells: n.cells, sites_without_reads_d43: n.sites_without_reads_d43, d6, d7 };
+            (Value::from(n.depth), n.q, c)
         }
+        // No depth step: `numbers_at_q` at the given q.
         Some(q) => {
-            if !(q > 0.0 && q <= 1.0) {
-                return Err(format!("--q {q}: need 0 < q <= 1"));
-            }
-            let mut reader =
-                open_alignment_file_with_index(&args.bam, args.reference.as_deref(), args.index.as_deref())
-                    .map_err(|e| format!("cannot open {}: {e}", args.bam))?;
-            if reader.header().tid(db.nchr.as_bytes()).is_none() {
-                return Err(format!("contig {} not in the header of {}", db.nchr, args.bam));
-            }
-            let (d6, d7) = evidence::allele_name_sets(&mut reader, &db)?;
-            let gb = evidence::site_names(&mut reader, &db)?;
-            Ok(json!({
-                "depth": Value::Null,
-                "q": q,
-                "cells": cells_json(&evidence::cell_numbers(&d6, &d7, &gb, q)),
-                "sites_without_reads_d43": evidence::sites_without_reads_d43(&gb),
-                "d6_sizes": sizes(&d6),
-                "d7_sizes": sizes(&d7),
-            }))
+            let mut reader = evidence::open_checked(bam, reference, index, &db)?;
+            (Value::Null, q, evidence::numbers_at_q(&mut reader, &db, q)?)
         }
-    }
+    };
+    Ok(json!({
+        "depth": depth,
+        "q": q,
+        "cells": cells_json(&c.cells),
+        "sites_without_reads_d43": c.sites_without_reads_d43,
+        "d6_sizes": sizes(&c.d6),
+        "d7_sizes": sizes(&c.d7),
+    }))
 }
 
 fn main() -> ExitCode {

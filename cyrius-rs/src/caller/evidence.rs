@@ -293,6 +293,7 @@ pub fn control_depth(
 
 /// The D6 and D7 name sets per site, by the same calls as `get_supporting_reads`:
 /// `get_reads_by_region` on the D6 positions, then on the D7 positions, and `merge_reads`.
+/// Unlike `get_supporting_reads`, it returns Err (not empty sets) when the dsnp1/dsnp2 lengths differ.
 pub fn allele_name_sets(
     reader: &mut bam::IndexedReader,
     db: &SnpLookup,
@@ -320,7 +321,7 @@ pub fn allele_name_sets(
 pub fn site_names(
     reader: &mut bam::IndexedReader,
     db: &SnpLookup,
-) -> Result<Vec<HashSet<String>>, String> {
+) -> Result<NameSets, String> {
     let n = db.dsnp1.len();
     if n != db.dsnp2.len() {
         return Err(format!("site file: {n} D6 positions but {} D7 positions", db.dsnp2.len()));
@@ -329,7 +330,7 @@ pub fn site_names(
         format!("contig {:?} (or without 'chr') is not in the BAM header", db.nchr)
     })?;
     let tid = reader.header().tid(contig.as_bytes()).expect("header_contig found it");
-    let mut out: Vec<HashSet<String>> = vec![HashSet::new(); n];
+    let mut out: NameSets = vec![HashSet::new(); n];
     for dsnp in [&db.dsnp1, &db.dsnp2] {
         for key in dsnp.keys() {
             let pos: i64 = key
@@ -392,6 +393,59 @@ pub fn sites_without_reads_d43(gb: &[HashSet<String>]) -> usize {
     d43.clone().filter(|&i| gb[i].is_empty()).count()
 }
 
+/// The site counts of one BAM at a given thinning q, with the D6 and D7 name sets they
+/// came from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CountsAtQ {
+    pub cells: Vec<CellNumbers>,
+    pub sites_without_reads_d43: usize,
+    pub d6: NameSets,
+    pub d7: NameSets,
+}
+
+/// Open a BAM or CRAM, refusing a header without `db.nchr` (`get_reads_by_region` would
+/// return empty sets with Ok there).
+pub fn open_checked(
+    bam_path: &str,
+    reference: Option<&str>,
+    index: Option<&str>,
+    db: &SnpLookup,
+) -> Result<bam::IndexedReader, String> {
+    let reader = open_alignment_file_with_index(bam_path, reference, index)
+        .map_err(|e| format!("cannot open {bam_path}: {e}"))?;
+    if reader.header().tid(db.nchr.as_bytes()).is_none() {
+        return Err(format!("contig {} not in the header of {bam_path}", db.nchr));
+    }
+    Ok(reader)
+}
+
+/// The depth step: (D, q) with D the control depth over the embedded region bed's `norm`
+/// rows and q = `thinning_q(D)`.
+pub fn depth_and_q(reader: &mut bam::IndexedReader) -> Result<(f64, f64), String> {
+    let header = reader.header().clone();
+    let depth = control_depth(reader, crate::data::REGION_BED, |c| header_contig(&header, c))?;
+    Ok((depth, thinning_q(depth)?))
+}
+
+/// Name sets, gene-blind site names and per-cell numbers at thinning q (0 < q <= 1).
+pub fn numbers_at_q(
+    reader: &mut bam::IndexedReader,
+    db: &SnpLookup,
+    q: f64,
+) -> Result<CountsAtQ, String> {
+    if !(q > 0.0 && q <= 1.0) {
+        return Err(format!("q {q}: need 0 < q <= 1"));
+    }
+    let (d6, d7) = allele_name_sets(reader, db)?;
+    let gb = site_names(reader, db)?;
+    Ok(CountsAtQ {
+        cells: cell_numbers(&d6, &d7, &gb, q),
+        sites_without_reads_d43: sites_without_reads_d43(&gb),
+        d6,
+        d7,
+    })
+}
+
 /// All numbers of one BAM, with the D6 and D7 name sets they came from.
 pub fn numbers(
     bam_path: &str,
@@ -399,24 +453,11 @@ pub fn numbers(
     index: Option<&str>,
     db: &SnpLookup,
 ) -> Result<(Numbers, NameSets, NameSets), String> {
-    let mut reader = open_alignment_file_with_index(bam_path, reference, index)
-        .map_err(|e| format!("cannot open {bam_path}: {e}"))?;
-    // `get_reads_by_region` returns empty sets when the contig is missing: refuse here.
-    if reader.header().tid(db.nchr.as_bytes()).is_none() {
-        return Err(format!("contig {} not in the header of {bam_path}", db.nchr));
-    }
-    let header = reader.header().clone();
-    let depth = control_depth(&mut reader, crate::data::REGION_BED, |c| header_contig(&header, c))?;
-    let q = thinning_q(depth)?;
-    let (d6, d7) = allele_name_sets(&mut reader, db)?;
-    let gb = site_names(&mut reader, db)?;
-    let n = Numbers {
-        depth,
-        q,
-        cells: cell_numbers(&d6, &d7, &gb, q),
-        sites_without_reads_d43: sites_without_reads_d43(&gb),
-    };
-    Ok((n, d6, d7))
+    let mut reader = open_checked(bam_path, reference, index, db)?;
+    let (depth, q) = depth_and_q(&mut reader)?;
+    let c = numbers_at_q(&mut reader, db, q)?;
+    let n = Numbers { depth, q, cells: c.cells, sites_without_reads_d43: c.sites_without_reads_d43 };
+    Ok((n, c.d6, c.d7))
 }
 
 #[cfg(test)]
