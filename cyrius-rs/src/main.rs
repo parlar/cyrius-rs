@@ -152,6 +152,9 @@ struct Cli {
 
     #[arg(long = "candidate-ranking", help = "Add Candidate_ranking to the JSON: ranked genotypes in the call's CNV group, a site-wise decomposition and decision provenance (output only; uncalibrated)")]
     candidate_ranking: bool,
+
+    #[arg(long = "evidence-table", help = "Add an Evidence block to the JSON: measured against predicted per zone; only the upstream zone is judged, on plain 4-copy calls (output only; changes no call)")]
+    evidence_table: bool,
 }
 
 /// The effective feature flags for a parsed command line.
@@ -172,6 +175,7 @@ fn feature_flags(cli: &Cli) -> FeatureFlags {
         d7_depth: cli.d7_depth,
         kmer_validation: cli.kmer_validation,
         candidate_ranking: cli.candidate_ranking,
+        evidence_table: cli.evidence_table,
     }
 }
 
@@ -179,6 +183,42 @@ fn feature_flags(cli: &Cli) -> FeatureFlags {
 /// Derived from the struct (`Serialize`), so a new flag cannot be left out.
 fn feature_flags_json(features: &FeatureFlags) -> serde_json::Value {
     serde_json::to_value(features).expect("FeatureFlags is a struct of bools")
+}
+
+/// The JSON `Evidence` value for a finished call. Any error (or a panic inside the
+/// block) becomes `{"status": "error", "error": ...}`; the call is never touched.
+fn evidence_json(
+    call: &D6Call,
+    bam_name: &str,
+    reference: Option<&str>,
+    index: Option<&str>,
+    snp_db: &SnpLookup,
+) -> serde_json::Value {
+    use cyrius_rs::caller::evidence;
+    let err = |m: String| serde_json::json!({"status": "error", "error": m});
+    let (numbers, d6, d7) = match evidence::numbers(bam_name, reference, index, snp_db) {
+        Ok(x) => x,
+        Err(m) => {
+            log::warn!("Evidence block failed: {}", m);
+            return err(m);
+        }
+    };
+    let view = evidence::CallView {
+        total_cn: call.total_cn,
+        cnv_group: call.cnv_group.as_deref(),
+        spacer_cn: call.spacer_cn,
+        cnv_consensus: call.cnv_consensus.as_deref(),
+        exon9_cn: call.exon9_cn,
+        genotype: call.genotype.as_deref(),
+        total_cn_raw: call.total_cn_raw,
+    };
+    let frozen = evidence::frozen();
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        evidence::block(&view, &numbers, &d6, &d7, &frozen)
+    })) {
+        Ok(v) => v,
+        Err(_) => err("evidence block panicked".to_string()),
+    }
 }
 
 /// `Phase_pairs_truncated`: `null` when the phase step did not run, otherwise
@@ -1413,6 +1453,19 @@ fn main() {
             .expect("call_json is a JSON object")
             .insert("Candidate_ranking".to_string(), cr);
     }
+    if features.evidence_table {
+        let evidence = evidence_json(
+            &cyp2d6_call,
+            &bam_name,
+            cli.reference.as_deref(),
+            index_name.as_deref(),
+            &call_parameters.snp_db,
+        );
+        call_json
+            .as_object_mut()
+            .expect("call_json is a JSON object")
+            .insert("Evidence".to_string(), evidence);
+    }
     json_map.insert(sample_id.clone(), call_json);
     let json_output = serde_json::to_string(&json_map).unwrap();
     write_file_or_exit(&out_json, &json_output);
@@ -1611,6 +1664,17 @@ mod tests {
     fn parse(flags: &[&str]) -> Result<Cli, clap::Error> {
         let base = ["cyrius-rs", "-i", "in.bam", "-o", "out"];
         Cli::try_parse_from(base.iter().chain(flags.iter()))
+    }
+
+    #[test]
+    fn evidence_table_flag_parses_and_is_reported() {
+        assert!(!feature_flags(&parse(&[]).unwrap()).evidence_table);
+        let cli = parse(&["--evidence-table"]).unwrap();
+        assert!(feature_flags(&cli).evidence_table);
+        let j = feature_flags_json(&feature_flags(&cli));
+        assert_eq!(j["evidence_table"], serde_json::json!(true));
+        let j0 = feature_flags_json(&feature_flags(&parse(&[]).unwrap()));
+        assert_eq!(j0["evidence_table"], serde_json::json!(false));
     }
 
     #[test]
