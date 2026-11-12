@@ -152,6 +152,9 @@ pub fn judged_rule(k: usize, n: usize, f: &Frozen) -> Option<(f64, bool)> {
 
 // ---------------------------------------------------------------- BAM layer
 
+/// Rows of `CYP2D6_SNP_38.txt`; `CELLS` index into sets of this length.
+pub const N_SITES: usize = 117;
+
 /// Number of `norm` rows of `CYP2D6_region_38.bed`, and the length of each.
 const N_NORM: usize = 50;
 const NORM_LEN: i64 = 2000;
@@ -419,12 +422,20 @@ pub fn open_checked(
     Ok(reader)
 }
 
+/// True when a control depth was measured: finite and above 0 (`thinning_q` accepts it).
+pub fn depth_measured(depth: f64) -> bool {
+    depth > 0.0 && depth.is_finite()
+}
+
 /// The depth step: (D, q) with D the control depth over the embedded region bed's `norm`
-/// rows and q = `thinning_q(D)`.
+/// rows and q = `thinning_q(D)`. A D that was not measured (0 or not finite, e.g. no reads
+/// in most norm rows) gives q = 1, so the rows are still counted; `coverage` then fails.
+/// A failed read or a missing contig is an error.
 pub fn depth_and_q(reader: &mut bam::IndexedReader) -> Result<(f64, f64), String> {
     let header = reader.header().clone();
     let depth = control_depth(reader, crate::data::REGION_BED, |c| header_contig(&header, c))?;
-    Ok((depth, thinning_q(depth)?))
+    let q = if depth_measured(depth) { thinning_q(depth)? } else { 1.0 };
+    Ok((depth, q))
 }
 
 /// Name sets, gene-blind site names and per-cell numbers at thinning q (0 < q <= 1).
@@ -436,8 +447,24 @@ pub fn numbers_at_q(
     if !(q > 0.0 && q <= 1.0) {
         return Err(format!("q {q}: need 0 < q <= 1"));
     }
+    // CELLS index rows 3..=116: any other site count would index past the sets.
+    if db.dsnp1.len() != N_SITES || db.dsnp2.len() != N_SITES {
+        return Err(format!(
+            "site file: {} D6 and {} D7 positions, expected {N_SITES}",
+            db.dsnp1.len(),
+            db.dsnp2.len()
+        ));
+    }
     let (d6, d7) = allele_name_sets(reader, db)?;
     let gb = site_names(reader, db)?;
+    if d6.len() != N_SITES || d7.len() != N_SITES || gb.len() != N_SITES {
+        return Err(format!(
+            "name sets: {} D6, {} D7 and {} gene-blind sites, expected {N_SITES}",
+            d6.len(),
+            d7.len(),
+            gb.len()
+        ));
+    }
     Ok(CountsAtQ {
         cells: cell_numbers(&d6, &d7, &gb, q),
         sites_without_reads_d43: sites_without_reads_d43(&gb),
@@ -528,7 +555,9 @@ fn cell<'a>(numbers: &'a Numbers, name: &str) -> Option<&'a CellNumbers> {
 /// Coverage conditions of the judged D43 row; Err names each failure with its value.
 pub fn coverage(numbers: &Numbers, f: &Frozen) -> Result<(), Vec<String>> {
     let mut bad = Vec::new();
-    if !(numbers.depth >= f.depth_target) {
+    if !depth_measured(numbers.depth) {
+        bad.push(format!("control depth not measured (D = {})", numbers.depth));
+    } else if !(numbers.depth >= f.depth_target) {
         bad.push(format!("depth {} < {}", numbers.depth, f.depth_target));
     }
     if numbers.sites_without_reads_d43 != 0 {
@@ -1117,7 +1146,104 @@ mod tests {
 
     #[test]
     fn coverage_n_gb_zero() {
-        assert_unjudged(&d43_case(40.0, 0, 0, 0), "n_gb 0");
+        // n_gb 0 fails the range and, on its own branch, the share (which has no value then).
+        let b = d43_case(40.0, 0, 0, 0);
+        assert_unjudged(&b, "n_gb 0 outside 323..438");
+        assert_unjudged(&b, "voter share undefined (n_gb 0)");
+    }
+
+    #[test]
+    fn plain_with_exon9_cn_2_is_judged() {
+        let mut v = plain_view();
+        v.exon9_cn = Some(2);
+        assert_eq!(plain_call(&v), Ok(()));
+        let b = block(&v, &nums(40.0, 0, 200, 400, 400), &[], &[], &frozen());
+        assert_eq!(d43(&b)["judged"], true, "{}", d43(&b));
+        assert_eq!(b["judged_rows"], 1);
+    }
+
+    #[test]
+    fn unmeasured_depth_shows_rows_unjudged() {
+        for (depth, shown) in [(0.0, "0"), (f64::NAN, "NaN"), (f64::INFINITY, "inf")] {
+            let b = block(&plain_view(), &nums(depth, 0, 200, 400, 400), &[], &[], &frozen());
+            assert_unjudged(&b, &format!("control depth not measured (D = {shown})"));
+            assert_eq!(b["rows"].as_array().unwrap().len(), 10);
+            assert!(!d43(&b)["reason"].as_str().unwrap().contains(" < 30"), "{}", d43(&b));
+        }
+    }
+
+    // ---- BAM layer on a tiny made-up BAM (no reads at the sites)
+
+    /// `<tmp>/<tag>.bam` (+ .bai): the header lists chr22 and every contig of the norm rows;
+    /// `control` reads of 100 bp, one each at the start of the first `control` norm rows.
+    fn write_tiny_bam(tag: &str, control: usize) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("cyrius_evidence_{}_{}", tag, std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("{tag}.bam"));
+        let rows = norm_rows(crate::data::REGION_BED).unwrap();
+        let mut lengths: std::collections::BTreeMap<String, i64> = std::collections::BTreeMap::new();
+        lengths.insert("chr22".to_string(), 50_818_468);
+        for (c, _, e) in &rows {
+            let l = lengths.entry(c.clone()).or_insert(0);
+            *l = (*l).max(e + 1_000_000);
+        }
+        let order: Vec<String> = lengths.keys().cloned().collect();
+        let mut header = bam::header::Header::new();
+        for c in &order {
+            let mut sq = bam::header::HeaderRecord::new(b"SQ");
+            sq.push_tag(b"SN", c);
+            sq.push_tag(b"LN", lengths[c]);
+            header.push_record(&sq);
+        }
+        let mut reads: Vec<(usize, i64)> = rows[..control]
+            .iter()
+            .map(|(c, s, _)| (order.iter().position(|x| x == c).unwrap(), *s))
+            .collect();
+        reads.sort();
+        {
+            let mut w = bam::Writer::from_path(&path, &header, bam::Format::Bam).unwrap();
+            let cigar = bam::record::CigarString(vec![Cigar::Match(100)]);
+            for (i, (tid, pos)) in reads.iter().enumerate() {
+                let mut r = bam::Record::new();
+                r.set(format!("c{i}").as_bytes(), Some(&cigar), &[b'A'; 100], &[30u8; 100]);
+                r.set_tid(*tid as i32);
+                r.set_pos(*pos);
+                r.set_mapq(60);
+                w.write(&r).unwrap();
+            }
+        }
+        bam::index::build(path.as_path(), None::<&std::path::Path>, bam::index::Type::Bai, 1).unwrap();
+        path
+    }
+
+    fn db38() -> SnpLookup {
+        crate::depth_calling::utilities::get_snp_position(crate::data::SNP_FILE, "chr38", None)
+    }
+
+    #[test]
+    fn numbers_with_unmeasured_depth_count_at_q_1() {
+        // 3 of the 50 norm rows have a read: the median depth is 0.
+        let p = write_tiny_bam("nodepth", 3);
+        let (n, d6, d7) = numbers(p.to_str().unwrap(), None, None, &db38()).expect("rows, not an error");
+        assert_eq!(n.depth, 0.0);
+        assert_eq!(n.q, 1.0);
+        assert_eq!((d6.len(), d7.len(), n.cells.len()), (117, 117, CELLS.len()));
+        let b = block(&plain_view(), &n, &d6, &d7, &frozen());
+        assert_unjudged(&b, "control depth not measured (D = 0)");
+    }
+
+    #[test]
+    fn numbers_at_q_needs_117_sites() {
+        let p = write_tiny_bam("sites", 0);
+        let mut reader = open_checked(p.to_str().unwrap(), None, None, &db38()).unwrap();
+        assert!(numbers_at_q(&mut reader, &db38(), 1.0).is_ok());
+        // drop the last site row: 116 sites
+        let text = crate::data::SNP_FILE.trim_end();
+        let short = &text[..text.rfind('\n').unwrap()];
+        let db = crate::depth_calling::utilities::get_snp_position(short, "chr38", None);
+        assert_eq!(db.dsnp1.len(), 116);
+        let e = numbers_at_q(&mut reader, &db, 1.0).unwrap_err();
+        assert_eq!(e, "site file: 116 D6 and 116 D7 positions, expected 117");
     }
 
     #[test]

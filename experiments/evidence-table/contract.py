@@ -2,18 +2,26 @@
 """Contract: without --evidence-table, HEAD output equals the 5671615 build on every benchmark BAM.
 
 Usage: contract.py BASE_BIN HEAD_BIN OUT_DIR [--jobs N]
-Allowed differences: Tool_commit (any value); Flags.evidence_table (only in HEAD, must be false).
+Allowed differences: Tool_commit (HEAD: any value; BASE: must start with 5671615, else the base is the wrong build);
+Flags.evidence_table (only in HEAD, must be false). An argument equal to --evidence-table is refused.
 """
 import glob, json, os, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
 
 BENCH = "/home/parlar_ai/dev/cyrius-rs/benchmark"
 FLAGS = ["--strand-bias-all", "--fuzzy-match", "--changepoint-hybrid", "--het-check"]
+BASE_COMMIT = "5671615"
+
+
+def refuse_flag(args):
+    """Raise unless no argument is exactly `--evidence-table` (a path that merely contains the text is fine)."""
+    if any(a == "--evidence-table" for a in args):
+        raise SystemExit("refusing: --evidence-table in args")
 
 
 def run(binary, bam, outdir, sample):
     args = [binary, "-i", bam, "-o", outdir, "--id", sample] + FLAGS
-    assert not any("evidence-table" in a for a in args), "refusing: --evidence-table in args"
+    refuse_flag(args)
     p = subprocess.run(args, capture_output=True, text=True)
     return p.returncode
 
@@ -24,7 +32,9 @@ def clean(rec, is_head):
     out = {}
     for sk, sv in rec.items():
         sv = dict(sv)
-        sv.pop("Tool_commit", None)
+        tc = sv.pop("Tool_commit", None)
+        if not is_head and not (isinstance(tc, str) and tc.startswith(BASE_COMMIT)):
+            problems.append("base Tool_commit = %r, not a %s build" % (tc, BASE_COMMIT))
         fl = sv.get("Flags")
         if isinstance(fl, dict):
             fl = dict(fl)

@@ -96,7 +96,7 @@ def write(out_dir, sample, seed, kw):
 
 
 def run_numbers(bin_path, bam, q=None):
-    cmd = [str(bin_path), "--bam", str(bam)] + ([] if q is None else ["--q", repr(q)])
+    cmd = [str(bin_path), "--made-up", "--bam", str(bam)] + ([] if q is None else ["--q", repr(q)])
     r = subprocess.run(cmd, capture_output=True, text=True)
     assert r.returncode == 0, f"evidence_numbers failed ({r.returncode}):\n{r.stderr}"
     return json.loads(r.stdout)
@@ -166,3 +166,13 @@ def test_e2_m1_set_sizes(bins, tmp_path):
           f"({sum(want6)} D6 and {sum(want7)} D7 names in all)")
     assert got["d6_sizes"] == want6
     assert got["d7_sizes"] == want7
+
+
+def test_numbers_refuses_without_made_up(bins, tmp_path):
+    """evidence_numbers runs only when the caller says the BAM is made-up (`--made-up`)."""
+    s = mc.write_sample(tmp_path, "RF1", site_file=SITE_FILE, bed=BED, seed=20261207, depth=30, site_depth=10,
+                        write_json_file=False)
+    r = subprocess.run([str(bins["evidence_numbers"]), "--bam", str(s["bam"])], capture_output=True, text=True)
+    assert r.returncode != 0, f"ran without --made-up:\n{r.stdout[:200]}"
+    assert "refusing to run without --made-up" in r.stderr, r.stderr
+    assert r.stdout == ""

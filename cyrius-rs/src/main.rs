@@ -185,10 +185,25 @@ fn feature_flags_json(features: &FeatureFlags) -> serde_json::Value {
     serde_json::to_value(features).expect("FeatureFlags is a struct of bools")
 }
 
+/// The fields of a finished call that the evidence predicate reads. `genotype` is the
+/// JSON `Genotype` (the sorted call), so the predicate sees what the output shows.
+fn call_view<'a>(c: &'a D6Call, genotype: Option<&'a str>) -> cyrius_rs::caller::evidence::CallView<'a> {
+    cyrius_rs::caller::evidence::CallView {
+        total_cn: c.total_cn,
+        cnv_group: c.cnv_group.as_deref(),
+        spacer_cn: c.spacer_cn,
+        cnv_consensus: c.cnv_consensus.as_deref(),
+        exon9_cn: c.exon9_cn,
+        genotype,
+        total_cn_raw: c.total_cn_raw,
+    }
+}
+
 /// The JSON `Evidence` value for a finished call. Any error, and any panic anywhere in
 /// the evidence code, becomes `{"status": "error", "error": ...}`; the call is never touched.
 fn evidence_json(
     call: &D6Call,
+    genotype: Option<&str>,
     bam_name: &str,
     reference: Option<&str>,
     index: Option<&str>,
@@ -197,15 +212,7 @@ fn evidence_json(
     use cyrius_rs::caller::evidence;
     let work = || -> Result<serde_json::Value, String> {
         let (numbers, d6, d7) = evidence::numbers(bam_name, reference, index, snp_db)?;
-        let view = evidence::CallView {
-            total_cn: call.total_cn,
-            cnv_group: call.cnv_group.as_deref(),
-            spacer_cn: call.spacer_cn,
-            cnv_consensus: call.cnv_consensus.as_deref(),
-            exon9_cn: call.exon9_cn,
-            genotype: call.genotype.as_deref(),
-            total_cn_raw: call.total_cn_raw,
-        };
+        let view = call_view(call, genotype);
         Ok(evidence::block(&view, &numbers, &d6, &d7, &evidence::frozen()))
     };
     let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
@@ -1460,6 +1467,7 @@ fn main() {
     if features.evidence_table {
         let evidence = evidence_json(
             &cyp2d6_call,
+            sorted_genotype.as_deref(),
             &bam_name,
             cli.reference.as_deref(),
             index_name.as_deref(),
@@ -1679,6 +1687,48 @@ mod tests {
         assert_eq!(j["evidence_table"], serde_json::json!(true));
         let j0 = feature_flags_json(&feature_flags(&parse(&[]).unwrap()));
         assert_eq!(j0["evidence_table"], serde_json::json!(false));
+    }
+
+    #[test]
+    fn call_view_takes_each_field_from_its_own_call_field() {
+        // Every field gets a value no other field has, so a swap or a constant shows.
+        let call = D6Call {
+            total_cn: Some(5),
+            cnv_group: Some("grp".to_string()),
+            spacer_cn: Some(6),
+            cnv_consensus: Some("1,2,3,4,5".to_string()),
+            exon9_cn: Some(7),
+            genotype: Some("*unsorted/call".to_string()),
+            total_cn_raw: Some(5.25),
+            spacer_cn_raw: Some(6.75),
+            ..D6Call::no_call(0.1, 33.0)
+        };
+        let v = call_view(&call, Some("*json/genotype"));
+        assert_eq!(v.total_cn, Some(5));
+        assert_eq!(v.cnv_group, Some("grp"));
+        assert_eq!(v.spacer_cn, Some(6));
+        assert_eq!(v.cnv_consensus, Some("1,2,3,4,5"));
+        assert_eq!(v.exon9_cn, Some(7));
+        assert_eq!(v.genotype, Some("*json/genotype"));
+        assert_eq!(v.total_cn_raw, Some(5.25));
+        // A no-call: every predicate field is None.
+        let nc = D6Call::no_call(0.1, 33.0);
+        let v = call_view(&nc, None);
+        assert_eq!(
+            (v.total_cn, v.cnv_group, v.spacer_cn, v.cnv_consensus, v.exon9_cn, v.genotype, v.total_cn_raw),
+            (None, None, None, None, None, None, None)
+        );
+    }
+
+    #[test]
+    fn evidence_json_unopenable_bam_is_the_error_block() {
+        let db = get_snp_position(data::SNP_FILE, "chr38", None);
+        let call = D6Call::no_call(0.0, 0.0);
+        let missing = std::env::temp_dir().join(format!("cyrius_evidence_missing_{}.bam", std::process::id()));
+        let ev = evidence_json(&call, None, missing.to_str().unwrap(), None, None, &db);
+        assert_eq!(ev["status"], "error", "{ev}");
+        assert!(ev["error"].as_str().unwrap().starts_with("cannot open "), "{ev}");
+        assert_eq!(ev.as_object().unwrap().len(), 2, "{ev}");
     }
 
     #[test]

@@ -7,7 +7,9 @@
 //! With `--q`, the control depth is not measured (`"depth": null`) and the cells are counted at the
 //! given q; this is for BAMs without control windows (the M1 data of `noise_madeup`).
 //!
-//! Usage: evidence_numbers --bam <indexed.bam> [--reference <fa>] [--index <bai>] [--q <0..=1>]
+//! It refuses to run unless `--made-up` is given: the caller states that the BAM is made-up data.
+//!
+//! Usage: evidence_numbers --made-up --bam <indexed.bam> [--reference <fa>] [--index <bai>] [--q <0..=1>]
 
 use clap::Parser;
 use cyrius_rs::caller::evidence::{self, CellNumbers};
@@ -32,6 +34,9 @@ struct Args {
     /// Count at this q instead of the measured thinning (no control depth)
     #[arg(long)]
     q: Option<f64>,
+    /// Required: the BAM is made-up data (this program is not run on real BAMs in this version)
+    #[arg(long = "made-up")]
+    made_up: bool,
 }
 
 fn sizes(sets: &[HashSet<String>]) -> Vec<usize> {
@@ -77,6 +82,10 @@ fn run(args: &Args) -> Result<Value, String> {
 
 fn main() -> ExitCode {
     let args = Args::parse();
+    if !args.made_up {
+        eprintln!("evidence_numbers: refusing to run without --made-up (made-up BAMs only in this version)");
+        return ExitCode::from(2);
+    }
     match run(&args) {
         Ok(v) => {
             println!("{v}");
