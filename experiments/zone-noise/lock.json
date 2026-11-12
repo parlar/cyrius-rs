@@ -1,0 +1,41 @@
+{
+ "amendments": [],
+ "files": {
+  "cyrius-rs/examples/noise_counts.rs": "df2f5d40a4ae8315da0835d9548a35a12ce6036b9c1fffe9e42be158e4e2520c",
+  "cyrius-rs/examples/noise_madeup.rs": "bdcb12c9c40ffdc8a5de0415ec31866ec8daf4faee1e552805eb5e51ad7807a9",
+  "docs/superpowers/plans/2026-11-11-zone-noise.md": "bf7cf56432c7d499c2f809a048bc36a5925f38cc4240676aaaa9fd76ed6310aa",
+  "experiments/zone-noise/analysis.py": "25cf371b1500ec4639be330eafce42f78c6ad0dfa0985699dc899ae63a8ea191",
+  "experiments/zone-noise/flips.json": "42baba614af2c89d5e3bc426cfc0c9ab74681eed20845a5aa0c049e44e8872e0",
+  "experiments/zone-noise/gene_blind.py": "457a77b89329caff690732db120c6b0c372557915ce033155e006f6e759255d4",
+  "experiments/zone-noise/lock.py": "7af26c183864765329130a8d5a2cc40a265d99b51509087b91416007d54c8615",
+  "experiments/zone-noise/plan_work/carriers.tsv": "8f770bf68983cfff77c90e9a04c5d8b9f62748b95756a4b846ed5a10270a8f00",
+  "experiments/zone-noise/plan_work/plan_split.tsv": "c2a2a024eb61839a65b74e00ff15875acc9b4f920f630dfecd6f7e949b8023ea",
+  "experiments/zone-noise/ref_results.json": "094e5e4d1217afbbe7ef323a4a3404aed10f452170425c2116ac909b166e889a",
+  "experiments/zone-noise/tests/conftest.py": "75cdbb4d60986f33bb719e687ce3efe26b37f68c91318428328f4c283ebb026d",
+  "experiments/zone-noise/tests/helpers.py": "a4442a260b088e2312b12d029598ed69a19e26024e08fb766951f1269b313c20",
+  "experiments/zone-noise/tests/madeup_cohort.py": "89485ec8f93ad960a4300048d3ea13a5c18a10fa642548ad11741c45a31ad2ca",
+  "experiments/zone-noise/tests/test_arms.py": "e3e2abbe9bc7f43ab6d596fe6c7e289aa37fec748c0067a13b7e1c6b8305ea98",
+  "experiments/zone-noise/tests/test_gene_blind.py": "89cf99dbd23c9508ec80fe8c27bdc2f0d9002d29c7c02c4e4ea0bcf177e1aa19",
+  "experiments/zone-noise/tests/test_lock.py": "ec841671454204f0cf86a3d855296df1dca0421f13fd5532a092560c25a168f4",
+  "experiments/zone-noise/tests/test_m1_counting.py": "081f1cfab990c20c2a84b175e1f7dc13185beec8f3a155acf3e2556e50afbbe6",
+  "experiments/zone-noise/tests/test_m2_probe.py": "ee39a71733639cf1fa2ba89dd009d973ad49467a38d1fb3941968ee358bed289",
+  "experiments/zone-noise/tests/test_m3_vote.py": "b4ed1cf6b1820a5540bcd5ba68b4402effb766c64df363b6740ed9e27d9f50b7",
+  "experiments/zone-noise/tests/test_m4_estimators.py": "903053c12fce5bef3678ed26dafe787bc0b8607da9373c89e5bd9fa67e3fc41f",
+  "experiments/zone-noise/tests/test_m5_rules.py": "92508dda77667cf25d31c4dd0ee87ab52220a08cfc74dbb6e4f72e9c2d435352",
+  "experiments/zone-noise/tests/test_m6_cut.py": "5d17f6251a1f22d4b2a0a3d28370927e7c7df30faa9d3e645f3ec3380c819604",
+  "experiments/zone-noise/tests/test_m7_hash_split.py": "f8eab451b207a0c976c1dd43ee504a9059004d0dbf4e74dea9a8208cd2e9450e",
+  "experiments/zone-noise/tests/test_m8_q4.py": "6414e0a01722c28b0ef274145e2275799698cd1e8d46fc8fdc9aa282888ce91d",
+  "experiments/zone-noise/tests/test_q5_r_unit.py": "b5fd82c840d480a9f5d109870f0d93b923d4189b71c43d43028069d0f4e3a5d3",
+  "experiments/zone-noise/tests/test_rules_unit.py": "edec6ecbe03f78ae91f0ea1aef12e4123095c44677077653b43d88c94595e9fb",
+  "experiments/zone-noise/thin.json": "53504fb389dd3bc645d6dedcd7ec31efd598350a4e5e15a2e8553228e3b75648"
+ },
+ "format": "zone-noise-lock-v1",
+ "run_hashes_rows": {
+  "groups": [
+   "REF",
+   "POS"
+  ],
+  "n_rows": 97,
+  "sha256": "db55267939c2ddae925c470fde23374de6920c3b84038636898e29ea373f3e03"
+ }
+}
