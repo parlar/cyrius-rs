@@ -1,8 +1,21 @@
-//! Evidence table, pure core: frozen D43 constants, FNV-1a hash thinning, per-cell
-//! voter counts, z score and the judged rule. No BAM is read here.
+//! Evidence table.
+//!
+//! Pure core: frozen D43 constants, FNV-1a hash thinning, per-cell voter counts, z score
+//! and the judged rule.
+//!
+//! BAM layer: the D6/D7 name sets per site (the crate's own counting, as in
+//! `get_supporting_reads`), the gene-blind site names (as `gene_blind.site_names` of the
+//! zone-noise experiment) and the control depth (as `gene_blind.control_depth`, i.e.
+//! `samtools bedcov -g 0x200 -G 0x800` over the 50 `norm` rows).
 
 use std::collections::{HashMap, HashSet};
 use std::ops::RangeInclusive;
+
+use rust_htslib::bam::{self, record::Cigar, Read};
+
+use crate::depth_calling::snp_count::{get_reads_by_region, merge_reads};
+use crate::depth_calling::utilities::{fetch_region, open_alignment_file_with_index};
+use crate::types::SnpLookup;
 
 /// Cells as 0-based inclusive row ranges of `CYP2D6_SNP_38.txt`.
 pub const CELLS: &[(&str, RangeInclusive<usize>)] = &[
@@ -137,6 +150,275 @@ pub fn judged_rule(k: usize, n: usize, f: &Frozen) -> Option<(f64, bool)> {
     Some((zp, zp.abs() > f.cut))
 }
 
+// ---------------------------------------------------------------- BAM layer
+
+/// Number of `norm` rows of `CYP2D6_region_38.bed`, and the length of each.
+const N_NORM: usize = 50;
+const NORM_LEN: i64 = 2000;
+
+/// Records the control depth leaves out: `samtools bedcov` drops UNMAP 0x4, SECONDARY
+/// 0x100, QCFAIL 0x200 and DUP 0x400 by default; `-g 0x200` takes QCFAIL back in and
+/// `-G 0x800` adds SUPPLEMENTARY.
+const DEPTH_EXCLUDE: u16 = 0x4 | 0x100 | 0x400 | 0x800;
+
+/// Read names per site, one set per row of the site file.
+pub type NameSets = Vec<HashSet<String>>;
+
+/// Numbers of one cell: k and n of the vote at q, and `n_gb`, the distinct gene-blind
+/// names over the cell's sites that pass `keep(name, q)`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CellNumbers {
+    pub cell: &'static str,
+    pub k: usize,
+    pub n: usize,
+    pub n_gb: usize,
+}
+
+/// Numbers of one BAM: control depth D, thinning q, per-cell numbers in `CELLS` order and
+/// the count of D43 sites without a gene-blind read name at either locus.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Numbers {
+    pub depth: f64,
+    pub q: f64,
+    pub cells: Vec<CellNumbers>,
+    pub sites_without_reads_d43: usize,
+}
+
+/// The contig name as the header has it: `name` if present, else `name` without `chr`
+/// (as `gene_blind.header_contig`).
+pub fn header_contig(header: &bam::HeaderView, name: &str) -> Option<String> {
+    if header.tid(name.as_bytes()).is_some() {
+        return Some(name.to_string());
+    }
+    let bare = name.strip_prefix("chr")?;
+    header.tid(bare.as_bytes()).map(|_| bare.to_string())
+}
+
+/// The `norm` rows (5th column `norm`) of a region bed as (contig, start, end), 0-based
+/// half-open. There must be 50, each 2000 bp (as `gene_blind.norm_rows`).
+pub fn norm_rows(bed_text: &str) -> Result<Vec<(String, i64, i64)>, String> {
+    let mut rows = Vec::new();
+    for line in bed_text.lines() {
+        if line.trim().is_empty()
+            || line.starts_with('#')
+            || line.starts_with("track")
+            || line.starts_with("browser")
+        {
+            continue;
+        }
+        let f: Vec<&str> = line.split('\t').collect();
+        if f.len() >= 5 && f[4] == "norm" {
+            let s: i64 = f[1].parse().map_err(|e| format!("bed row {line:?}: start: {e}"))?;
+            let e: i64 = f[2].parse().map_err(|e| format!("bed row {line:?}: end: {e}"))?;
+            rows.push((f[0].to_string(), s, e));
+        }
+    }
+    if rows.len() != N_NORM {
+        return Err(format!("region bed: {} norm rows, expected {N_NORM}", rows.len()));
+    }
+    let bad = rows.iter().filter(|r| r.2 - r.1 != NORM_LEN).count();
+    if bad > 0 {
+        return Err(format!("region bed: {bad} norm row(s) not {NORM_LEN} bp long"));
+    }
+    Ok(rows)
+}
+
+/// Reference bases of one alignment inside [start, end): CIGAR M, =, X, D and N count
+/// (bedcov without `-j`); I, S, H and P take no reference base.
+fn ref_bases_in_row(pos: i64, cigar: &[Cigar], start: i64, end: i64) -> u64 {
+    let mut rpos = pos;
+    let mut sum = 0u64;
+    for op in cigar {
+        let len = match *op {
+            Cigar::Match(l) | Cigar::Equal(l) | Cigar::Diff(l) | Cigar::Del(l) | Cigar::RefSkip(l) => {
+                l as i64
+            }
+            _ => continue,
+        };
+        let a = rpos.max(start);
+        let b = (rpos + len).min(end);
+        if b > a {
+            sum += (b - a) as u64;
+        }
+        rpos += len;
+    }
+    sum
+}
+
+/// Median of a non-empty slice of finite values; the mean of the two middle values when
+/// the length is even (as `statistics.median`).
+fn median(values: &[f64]) -> f64 {
+    let mut v = values.to_vec();
+    v.sort_by(|a, b| a.partial_cmp(b).expect("finite depths"));
+    let m = v.len() / 2;
+    if v.len() % 2 == 1 {
+        v[m]
+    } else {
+        (v[m - 1] + v[m]) / 2.0
+    }
+}
+
+/// D: median over the 50 `norm` rows of `bed_text` of (summed per-base depth / row length),
+/// counted like `samtools bedcov -g 0x200 -G 0x800`. `contig_of` maps a bed contig to the
+/// header's name. A missing contig or a failed fetch is an error, never a zero.
+pub fn control_depth(
+    reader: &mut bam::IndexedReader,
+    bed_text: &str,
+    contig_of: impl Fn(&str) -> Option<String>,
+) -> Result<f64, String> {
+    let rows = norm_rows(bed_text)?;
+    let mut depths = Vec::with_capacity(rows.len());
+    let mut rec = bam::Record::new();
+    for (c, s, e) in &rows {
+        let hc = contig_of(c).ok_or_else(|| {
+            format!("contig {c:?} (or without 'chr') is not in the BAM header")
+        })?;
+        let tid = reader
+            .header()
+            .tid(hc.as_bytes())
+            .ok_or_else(|| format!("contig {hc:?} is not in the BAM header"))?;
+        fetch_region(reader, tid, *s, *e, &format!("{hc}:{s}-{e}"))?;
+        let mut sum = 0u64;
+        while let Some(r) = reader.read(&mut rec) {
+            r.map_err(|err| format!("BAM read failed in {hc}:{s}-{e}: {err}"))?;
+            if rec.flags() & DEPTH_EXCLUDE != 0 {
+                continue;
+            }
+            sum += ref_bases_in_row(rec.pos(), &rec.cigar(), *s, *e);
+        }
+        depths.push(sum as f64 / (e - s) as f64);
+    }
+    Ok(median(&depths))
+}
+
+/// The D6 and D7 name sets per site, by the same calls as `get_supporting_reads`:
+/// `get_reads_by_region` on the D6 positions, then on the D7 positions, and `merge_reads`.
+pub fn allele_name_sets(
+    reader: &mut bam::IndexedReader,
+    db: &SnpLookup,
+) -> Result<(NameSets, NameSets), String> {
+    if db.dsnp1.len() != db.dsnp2.len() {
+        return Err(format!(
+            "site file: {} D6 positions but {} D7 positions",
+            db.dsnp1.len(),
+            db.dsnp2.len()
+        ));
+    }
+    let (d6_reg1_for, d6_reg1_rev, d7_reg1_for, d7_reg1_rev) =
+        get_reads_by_region(reader, &db.nchr, &db.dsnp1, &db.dindex, 0, None)?;
+    let (d6_reg2_for, d6_reg2_rev, d7_reg2_for, d7_reg2_rev) =
+        get_reads_by_region(reader, &db.nchr, &db.dsnp2, &db.dindex, 0, None)?;
+    let d6 = merge_reads(&[&d6_reg1_for, &d6_reg1_rev, &d6_reg2_for, &d6_reg2_rev]);
+    let d7 = merge_reads(&[&d7_reg1_for, &d7_reg1_rev, &d7_reg2_for, &d7_reg2_rev]);
+    Ok((d6, d7))
+}
+
+/// Gene-blind names per site: the names of the reads in the pileup column exactly at the
+/// D6 or the D7 position. Records drop secondary, supplementary, duplicate and unmapped;
+/// entries drop deletions, reference skips and a missing query position. No base, base
+/// quality or MAPQ is looked at.
+pub fn site_names(
+    reader: &mut bam::IndexedReader,
+    db: &SnpLookup,
+) -> Result<Vec<HashSet<String>>, String> {
+    let n = db.dsnp1.len();
+    if n != db.dsnp2.len() {
+        return Err(format!("site file: {n} D6 positions but {} D7 positions", db.dsnp2.len()));
+    }
+    let contig = header_contig(reader.header(), &db.nchr).ok_or_else(|| {
+        format!("contig {:?} (or without 'chr') is not in the BAM header", db.nchr)
+    })?;
+    let tid = reader.header().tid(contig.as_bytes()).expect("header_contig found it");
+    let mut out: Vec<HashSet<String>> = vec![HashSet::new(); n];
+    for dsnp in [&db.dsnp1, &db.dsnp2] {
+        for key in dsnp.keys() {
+            let pos: i64 = key
+                .split('_')
+                .next()
+                .and_then(|s| s.parse().ok())
+                .ok_or_else(|| format!("site key {key:?}: no position"))?;
+            let idx = *db
+                .dindex
+                .get(key)
+                .ok_or_else(|| format!("site key {key:?}: no index"))?;
+            fetch_region(reader, tid, pos - 1, pos, &format!("{contig}:{pos}"))?;
+            let mut pileups = reader.pileup();
+            pileups.set_max_depth(i32::MAX as u32);
+            for col in pileups {
+                let col = col.map_err(|e| format!("BAM pileup failed at {contig}:{pos}: {e}"))?;
+                if col.pos() as i64 != pos - 1 {
+                    continue;
+                }
+                for aln in col.alignments() {
+                    if aln.is_del() || aln.is_refskip() || aln.qpos().is_none() {
+                        continue;
+                    }
+                    let r = aln.record();
+                    if r.is_secondary() || r.is_supplementary() || r.is_duplicate() || r.is_unmapped() {
+                        continue;
+                    }
+                    out[idx].insert(String::from_utf8_lossy(r.qname()).into_owned());
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Per-cell numbers (in `CELLS` order) from the name sets at thinning q.
+pub fn cell_numbers(
+    d6: &[HashSet<String>],
+    d7: &[HashSet<String>],
+    gb: &[HashSet<String>],
+    q: f64,
+) -> Vec<CellNumbers> {
+    CELLS
+        .iter()
+        .map(|(cell, sites)| {
+            let (k, n) = cell_votes(d6, d7, sites.clone(), q);
+            let union: HashSet<&str> = sites
+                .clone()
+                .flat_map(|i| gb[i].iter().map(String::as_str))
+                .collect();
+            let n_gb = union.into_iter().filter(|x| keep(x, q)).count();
+            CellNumbers { cell, k, n, n_gb }
+        })
+        .collect()
+}
+
+/// D43 sites whose gene-blind name set is empty (no read at either locus).
+pub fn sites_without_reads_d43(gb: &[HashSet<String>]) -> usize {
+    let (_, d43) = CELLS.iter().find(|(c, _)| *c == "D43").expect("cell D43");
+    d43.clone().filter(|&i| gb[i].is_empty()).count()
+}
+
+/// All numbers of one BAM, with the D6 and D7 name sets they came from.
+pub fn numbers(
+    bam_path: &str,
+    reference: Option<&str>,
+    index: Option<&str>,
+    db: &SnpLookup,
+) -> Result<(Numbers, NameSets, NameSets), String> {
+    let mut reader = open_alignment_file_with_index(bam_path, reference, index)
+        .map_err(|e| format!("cannot open {bam_path}: {e}"))?;
+    // `get_reads_by_region` returns empty sets when the contig is missing: refuse here.
+    if reader.header().tid(db.nchr.as_bytes()).is_none() {
+        return Err(format!("contig {} not in the header of {bam_path}", db.nchr));
+    }
+    let header = reader.header().clone();
+    let depth = control_depth(&mut reader, crate::data::REGION_BED, |c| header_contig(&header, c))?;
+    let q = thinning_q(depth)?;
+    let (d6, d7) = allele_name_sets(&mut reader, db)?;
+    let gb = site_names(&mut reader, db)?;
+    let n = Numbers {
+        depth,
+        q,
+        cells: cell_numbers(&d6, &d7, &gb, q),
+        sites_without_reads_d43: sites_without_reads_d43(&gb),
+    };
+    Ok((n, d6, d7))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -237,6 +519,56 @@ mod tests {
         assert_eq!((f.n_gb_min, f.n_gb_max), (323, 438));
         assert_eq!(f.voter_share_min.to_bits(), 0.88f64.to_bits());
         assert_eq!(f.depth_target.to_bits(), 30.0f64.to_bits());
+    }
+
+    #[test]
+    fn frozen_depth_target_is_the_thinning_target() {
+        assert_eq!(frozen().depth_target.to_bits(), DEPTH_TARGET.to_bits());
+    }
+
+    #[test]
+    fn norm_rows_of_the_embedded_bed() {
+        let rows = norm_rows(crate::data::REGION_BED).unwrap();
+        assert_eq!(rows.len(), 50);
+        assert!(rows.iter().all(|(_, s, e)| e - s == 2000));
+        assert_eq!(rows[0], ("chr7".to_string(), 17890590, 17892590));
+    }
+
+    #[test]
+    fn norm_rows_rejects_wrong_count_and_length() {
+        let one = "chr7\t0\t2000\tx\tnorm\t0.1\n";
+        assert!(norm_rows(one).unwrap_err().contains("1 norm rows"));
+        let mut bed: String = (0..50).map(|i| format!("chr7\t{}\t{}\tx\tnorm\t0.1\n", i * 3000, i * 3000 + 2000)).collect();
+        assert!(norm_rows(&bed).is_ok());
+        bed.push_str("chr7\t0\t100\tx\td67\t0.1\n"); // not norm: ignored
+        assert!(norm_rows(&bed).is_ok());
+        let bed = bed.replacen("\t2000\t", "\t1999\t", 1);
+        assert!(norm_rows(&bed).unwrap_err().contains("not 2000 bp"));
+    }
+
+    #[test]
+    fn ref_bases_clip_and_ops() {
+        use Cigar::*;
+        // 10M: [100, 110) clipped to [105, 200) -> 5
+        assert_eq!(ref_bases_in_row(100, &[Match(10)], 105, 200), 5);
+        // S and I take no reference base; D and N count; = and X count
+        let c = [SoftClip(5), Match(10), Ins(3), Del(4), RefSkip(6), Equal(2), Diff(3), HardClip(2)];
+        assert_eq!(ref_bases_in_row(0, &c, 0, 1000), 10 + 4 + 6 + 2 + 3);
+        // row [12, 20): Del 10..14 -> 2, RefSkip 14..20 -> 6
+        assert_eq!(ref_bases_in_row(0, &c, 12, 20), 8);
+        // read entirely before or after the row
+        assert_eq!(ref_bases_in_row(0, &[Match(10)], 10, 20), 0);
+        assert_eq!(ref_bases_in_row(20, &[Match(10)], 10, 20), 0);
+    }
+
+    #[test]
+    fn median_even_and_odd() {
+        assert_eq!(median(&[3.0, 1.0, 2.0]), 2.0);
+        assert_eq!(median(&[4.0, 1.0, 3.0, 2.0]), 2.5);
+        let mut v = vec![40.0; 26];
+        v.extend([35.0; 12]);
+        v.extend([80.0; 12]);
+        assert_eq!(median(&v), 40.0);
     }
 
     #[test]
