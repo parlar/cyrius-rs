@@ -296,4 +296,6 @@ pub struct FeatureFlags {
     pub candidate_ranking: bool,
     /// Add an `Evidence` block to the JSON: measured against predicted per zone (output only)
     pub evidence_table: bool,
+    /// Replace Filter PASS with `Upstream_zone_misfit` when the judged upstream zone does not fit
+    pub zone_filter: bool,
 }

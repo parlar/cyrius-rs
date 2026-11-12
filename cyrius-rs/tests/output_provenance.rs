@@ -72,7 +72,7 @@ fn run_on_empty_bam(tag: &str, flags: &[&str]) -> (serde_json::Value, String) {
 }
 
 /// Every `FeatureFlags` field, in declaration order.
-const FLAG_NAMES: [&str; 14] = [
+const FLAG_NAMES: [&str; 15] = [
     "strand_bias_all",
     "fuzzy_match",
     "phase_disambiguate",
@@ -87,6 +87,7 @@ const FLAG_NAMES: [&str; 14] = [
     "kmer_validation",
     "candidate_ranking",
     "evidence_table",
+    "zone_filter",
 ];
 
 fn flags_of(record: &serde_json::Value) -> Vec<(String, bool)> {
@@ -158,4 +159,15 @@ fn candidate_ranking_is_present_on_an_early_no_call_only_with_the_flag() {
     assert_eq!(on["Candidate_ranking"], serde_json::json!({"Status": "not_ranked", "Reason": "no_call"}), "{on}");
     let (off, _) = run_on_empty_bam("cr_off", &[]);
     assert!(off.get("Candidate_ranking").is_none(), "{off}");
+}
+
+#[test]
+fn evidence_block_is_present_with_either_flag_and_absent_without() {
+    // Made-up empty BAM. --zone-filter computes the block and prints it, like --evidence-table.
+    let (zf, _) = run_on_empty_bam("ev_zf", &["--zone-filter"]);
+    assert!(zf.get("Evidence").is_some(), "{zf}");
+    let (et, _) = run_on_empty_bam("ev_et", &["--evidence-table"]);
+    assert!(et.get("Evidence").is_some(), "{et}");
+    let (none, _) = run_on_empty_bam("ev_none", &[]);
+    assert!(none.get("Evidence").is_none(), "{none}");
 }

@@ -155,6 +155,9 @@ struct Cli {
 
     #[arg(long = "evidence-table", help = "Add an Evidence block to the JSON: measured against predicted per zone; only the upstream zone is judged, on plain 4-copy calls (output only; changes no call)")]
     evidence_table: bool,
+
+    #[arg(long = "zone-filter", help = "Opt-in: compute the Evidence block and replace Filter PASS with Upstream_zone_misfit when the judged upstream zone does not fit (genotype unchanged)")]
+    zone_filter: bool,
 }
 
 /// The effective feature flags for a parsed command line.
@@ -176,6 +179,7 @@ fn feature_flags(cli: &Cli) -> FeatureFlags {
         kmer_validation: cli.kmer_validation,
         candidate_ranking: cli.candidate_ranking,
         evidence_table: cli.evidence_table,
+        zone_filter: cli.zone_filter,
     }
 }
 
@@ -183,6 +187,65 @@ fn feature_flags(cli: &Cli) -> FeatureFlags {
 /// Derived from the struct (`Serialize`), so a new flag cannot be left out.
 fn feature_flags_json(features: &FeatureFlags) -> serde_json::Value {
     serde_json::to_value(features).expect("FeatureFlags is a struct of bools")
+}
+
+/// The confidence score of a finished call. `main` and the tests both call this, so they cannot drift.
+fn confidence_for(call: &D6Call, star_combinations: &StarCombinations) -> cyrius_rs::caller::confidence::ConfidenceScore {
+    cyrius_rs::caller::confidence::compute_confidence(
+        &cyrius_rs::caller::confidence::ConfidenceInput {
+            coverage_mad: call.coverage_mad,
+            median_depth: call.median_depth,
+            total_cn_raw: call.total_cn_raw.unwrap_or(0.0),
+            spacer_cn_raw: call.spacer_cn_raw.unwrap_or(0.0),
+            call_info: call.call_info.as_deref(),
+            filter: call.filter.as_deref(),
+            genotype: call.genotype.as_deref(),
+            cnv_group: call.cnv_group.as_deref(),
+            d67_snp_raw: call.d67_snp_raw.as_deref(),
+            variant_raw_count: call.variant_raw_count.as_ref(),
+            star_combinations,
+        },
+    )
+}
+
+/// Apply the zone filter rule to the call's Filter; log one warning when it fires. True iff the Filter changed.
+fn apply_zone_filter(call: &mut D6Call, evidence: &serde_json::Value, sample_id: &str) -> bool {
+    let new = cyrius_rs::caller::evidence::zone_filter(call.filter.clone(), evidence);
+    if new == call.filter {
+        return false;
+    }
+    let m = evidence["rows"].as_array()
+        .and_then(|rows| rows.iter().find(|r| r["name"] == "zone_D43"))
+        .map(|r| r["measured"].clone())
+        .unwrap_or(serde_json::Value::Null);
+    log::warn!(
+        "Sample {}: the judged upstream zone (sites 74-116) does not fit the call (CYP2D6 share {}, n {}, z' {}); Filter PASS -> {}",
+        sample_id, m["d6_share"], m["n"], m["z_prime"], cyrius_rs::caller::evidence::ZONE_FILTER_LABEL
+    );
+    call.filter = new;
+    true
+}
+
+/// Whether the Evidence block must be computed: either the display flag or the zone filter asks for it.
+fn wants_evidence(features: &FeatureFlags) -> bool {
+    features.evidence_table || features.zone_filter
+}
+
+/// Apply the zone filter when `--zone-filter` is on, then score the call. The order matters: the confidence
+/// score follows the Filter, so the rule runs first.
+fn filter_then_confidence(
+    call: &mut D6Call,
+    evidence: Option<&serde_json::Value>,
+    features: &FeatureFlags,
+    sample_id: &str,
+    star_combinations: &StarCombinations,
+) -> cyrius_rs::caller::confidence::ConfidenceScore {
+    if features.zone_filter {
+        if let Some(ev) = evidence {
+            apply_zone_filter(call, ev, sample_id);
+        }
+    }
+    confidence_for(call, star_combinations)
 }
 
 /// The fields of a finished call that the evidence predicate reads. `genotype` is the
@@ -1340,21 +1403,17 @@ fn main() {
         cyp2d6_call.filter = guarded_filter;
     }
 
-    // Compute confidence score
-    let confidence = cyrius_rs::caller::confidence::compute_confidence(
-        &cyrius_rs::caller::confidence::ConfidenceInput {
-            coverage_mad: cyp2d6_call.coverage_mad,
-            median_depth: cyp2d6_call.median_depth,
-            total_cn_raw: cyp2d6_call.total_cn_raw.unwrap_or(0.0),
-            spacer_cn_raw: cyp2d6_call.spacer_cn_raw.unwrap_or(0.0),
-            call_info: cyp2d6_call.call_info.as_deref(),
-            filter: cyp2d6_call.filter.as_deref(),
-            genotype: cyp2d6_call.genotype.as_deref(),
-            cnv_group: cyp2d6_call.cnv_group.as_deref(),
-            d67_snp_raw: cyp2d6_call.d67_snp_raw.as_deref(),
-            variant_raw_count: cyp2d6_call.variant_raw_count.as_ref(),
-            star_combinations: &call_parameters.star_combinations,
-        },
+    // Evidence block: computed once, from the final call, whenever either flag asks for it; the zone filter reads
+    // the same block that is printed (spec 2026-11-12-zone-filter-design.md).
+    let evidence = wants_evidence(&features).then(|| {
+        let sorted = cyp2d6_call.genotype.as_deref().map(phenotype::sort_diplotypes);
+        evidence_json(&cyp2d6_call, sorted.as_deref(), &bam_name, cli.reference.as_deref(),
+                      index_name.as_deref(), &call_parameters.snp_db)
+    });
+
+    // Zone filter (if on), then the confidence score, which follows the final Filter.
+    let confidence = filter_then_confidence(
+        &mut cyp2d6_call, evidence.as_ref(), &features, &sample_id, &call_parameters.star_combinations,
     );
     let c = &confidence.components;
     log::info!(
@@ -1464,19 +1523,11 @@ fn main() {
             .expect("call_json is a JSON object")
             .insert("Candidate_ranking".to_string(), cr);
     }
-    if features.evidence_table {
-        let evidence = evidence_json(
-            &cyp2d6_call,
-            sorted_genotype.as_deref(),
-            &bam_name,
-            cli.reference.as_deref(),
-            index_name.as_deref(),
-            &call_parameters.snp_db,
-        );
+    if let Some(ev) = evidence {
         call_json
             .as_object_mut()
             .expect("call_json is a JSON object")
-            .insert("Evidence".to_string(), evidence);
+            .insert("Evidence".to_string(), ev);
     }
     json_map.insert(sample_id.clone(), call_json);
     let json_output = serde_json::to_string(&json_map).unwrap();
@@ -1676,6 +1727,89 @@ mod tests {
     fn parse(flags: &[&str]) -> Result<Cli, clap::Error> {
         let base = ["cyrius-rs", "-i", "in.bam", "-o", "out"];
         Cli::try_parse_from(base.iter().chain(flags.iter()))
+    }
+
+    #[test]
+    fn zone_filter_flag_parses_and_is_reported() {
+        assert!(!feature_flags(&parse(&[]).unwrap()).zone_filter);
+        let cli = parse(&["--zone-filter"]).unwrap();
+        assert!(feature_flags(&cli).zone_filter);
+        assert!(!feature_flags(&cli).evidence_table, "--zone-filter does not set the display flag");
+        let j = feature_flags_json(&feature_flags(&cli));
+        assert_eq!(j["zone_filter"], serde_json::json!(true));
+    }
+
+    fn empty_star_combinations() -> StarCombinations {
+        StarCombinations {
+            dhap: Default::default(), dhap2: Default::default(), dhap3: Default::default(),
+            dhap3pair: Default::default(), dhap4pair: Default::default(), dhap5pair: Default::default(),
+            dhap6pair: Default::default(), dhap_exon9_x2: Default::default(), dhap_exon9_x3: Default::default(),
+            dhap_exon9_x4: Default::default(), dhap_dup_exon9: Default::default(), dstar: Default::default(),
+        }
+    }
+
+    fn pass_call() -> D6Call {
+        D6Call {
+            total_cn: Some(4),
+            genotype: Some("*1/*1".to_string()),
+            call_info: Some("unique_match".to_string()),
+            total_cn_raw: Some(4.0),
+            spacer_cn_raw: Some(4.0),
+            filter: Some("PASS".to_string()),
+            ..D6Call::no_call(0.1, 33.0)
+        }
+    }
+
+    fn misfit_evidence() -> serde_json::Value {
+        serde_json::json!({"rows": [{"name": "zone_D43", "judged": true, "status": "does_not_fit", "measured": {}}]})
+    }
+
+    #[test]
+    fn evidence_is_wanted_when_either_flag_is_on() {
+        let on = |args: &[&str]| wants_evidence(&feature_flags(&parse(args).unwrap()));
+        assert!(!on(&[]));
+        assert!(on(&["--evidence-table"]));
+        assert!(on(&["--zone-filter"]));
+    }
+
+    #[test]
+    fn filter_then_confidence_scores_the_filtered_call_only_with_the_flag() {
+        let sc = empty_star_combinations();
+        let ev = misfit_evidence();
+        let pass_score = confidence_for(&pass_call(), &sc).score;
+        // flag on: the Filter changes and the returned score is the score of the changed call
+        let on = feature_flags(&parse(&["--zone-filter"]).unwrap());
+        let mut call = pass_call();
+        let score = filter_then_confidence(&mut call, Some(&ev), &on, "S1", &sc).score;
+        assert_eq!(call.filter.as_deref(), Some("Upstream_zone_misfit"));
+        assert_eq!(score, confidence_for(&call, &sc).score);
+        assert!(score < pass_score);
+        // flag off (display flag only): nothing changes, even though a misfit is in the block
+        let off = feature_flags(&parse(&["--evidence-table"]).unwrap());
+        let mut call = pass_call();
+        let score = filter_then_confidence(&mut call, Some(&ev), &off, "S1", &sc).score;
+        assert_eq!(call.filter.as_deref(), Some("PASS"));
+        assert_eq!(score, pass_score);
+        // flag on but no block: nothing changes
+        let mut call = pass_call();
+        assert_eq!(filter_then_confidence(&mut call, None, &on, "S1", &sc).score, pass_score);
+        assert_eq!(call.filter.as_deref(), Some("PASS"));
+    }
+
+    #[test]
+    fn apply_zone_filter_changes_filter_and_confidence_follows() {
+        let sc = empty_star_combinations();
+        let mut call = pass_call();
+        let before = confidence_for(&call, &sc).score;
+        let ev = serde_json::json!({"rows": [{"name": "zone_D43", "judged": true, "status": "does_not_fit",
+            "measured": {"k": 100, "n": 400, "n_gb": 400, "d6_share": 0.25, "z_prime": -10.2}}]});
+        assert!(apply_zone_filter(&mut call, &ev, "S1"));
+        assert_eq!(call.filter.as_deref(), Some("Upstream_zone_misfit"));
+        assert!(confidence_for(&call, &sc).score < before, "the confidence score must drop");
+        call.filter = Some("PASS".to_string());
+        let fits = serde_json::json!({"rows": [{"name": "zone_D43", "judged": true, "status": "fits", "measured": {}}]});
+        assert!(!apply_zone_filter(&mut call, &fits, "S1"));
+        assert_eq!(call.filter.as_deref(), Some("PASS"));
     }
 
     #[test]

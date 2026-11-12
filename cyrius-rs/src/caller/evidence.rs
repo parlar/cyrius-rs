@@ -1315,4 +1315,21 @@ mod tests {
         assert_eq!(zone_filter(pass(), &no_row), pass());
         assert_eq!(ZONE_FILTER_LABEL, "Upstream_zone_misfit");
     }
+
+    fn row(name: &str, judged: serde_json::Value, status: &str) -> serde_json::Value {
+        serde_json::json!({"name": name, "judged": judged, "status": status, "measured": {}})
+    }
+
+    #[test]
+    fn zone_filter_reads_only_the_zone_d43_row() {
+        // zone_A misfit does not count; zone_D43 fits
+        let ev = serde_json::json!({"rows": [row("zone_A", true.into(), "does_not_fit"), row("zone_D43", true.into(), "fits")]});
+        assert_eq!(zone_filter(pass(), &ev), pass());
+        // zone_A fits; zone_D43 misfit fires
+        let ev = serde_json::json!({"rows": [row("zone_A", true.into(), "fits"), row("zone_D43", true.into(), "does_not_fit")]});
+        assert_eq!(zone_filter(pass(), &ev).as_deref(), Some(ZONE_FILTER_LABEL));
+        // judged as a string is not the boolean true
+        let ev = serde_json::json!({"rows": [row("zone_D43", "true".into(), "does_not_fit")]});
+        assert_eq!(zone_filter(pass(), &ev), pass());
+    }
 }
