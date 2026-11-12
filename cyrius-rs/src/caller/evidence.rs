@@ -741,6 +741,31 @@ pub fn block(
     json!({"status": status, "top_line": top_line, "judged_rows": judged_rows, "rows": rows})
 }
 
+/// Filter label of a PASS call whose judged upstream row does not fit (spec 2026-11-12-zone-filter-design.md).
+pub const ZONE_FILTER_LABEL: &str = "Upstream_zone_misfit";
+
+/// The zone filter rule: `PASS` becomes [`ZONE_FILTER_LABEL`] iff the Evidence row `zone_D43` has
+/// `judged: true` and `status: "does_not_fit"`. Every other Filter, a not-judged or fitting row, a missing row
+/// and an `error` block leave the Filter unchanged.
+pub fn zone_filter(filter: Option<String>, evidence: &serde_json::Value) -> Option<String> {
+    if filter.as_deref() != Some("PASS") {
+        return filter;
+    }
+    let row = evidence
+        .get("rows")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|rows| rows.iter().find(|r| r.get("name").and_then(serde_json::Value::as_str) == Some("zone_D43")));
+    match row {
+        Some(r)
+            if r.get("judged") == Some(&serde_json::Value::Bool(true))
+                && r.get("status").and_then(serde_json::Value::as_str) == Some("does_not_fit") =>
+        {
+            Some(ZONE_FILTER_LABEL.to_string())
+        }
+        _ => filter,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1261,5 +1286,33 @@ mod tests {
         };
         assert!(r("zone_B").contains("no voters"));
         assert!(r("zone_C").contains("cell missing"));
+    }
+
+    fn ev_with_d43(judged: bool, status: &str) -> serde_json::Value {
+        serde_json::json!({"status": status, "top_line": "", "judged_rows": if judged {1} else {0},
+            "rows": [{"name": "zone_D43", "sites": "74-116", "measured": {"k": 1, "n": 2, "n_gb": 2, "d6_share": 0.5},
+                      "predicted": 0.5, "status": status, "judged": judged, "reason": ""}]})
+    }
+    fn pass() -> Option<String> { Some("PASS".to_string()) }
+
+    #[test]
+    fn zone_filter_fires_only_on_pass_judged_misfit() {
+        assert_eq!(zone_filter(pass(), &ev_with_d43(true, "does_not_fit")).as_deref(), Some(ZONE_FILTER_LABEL));
+        assert_eq!(zone_filter(pass(), &ev_with_d43(true, "fits")), pass());
+        assert_eq!(zone_filter(pass(), &ev_with_d43(false, "not_judged")), pass());
+        // not judged even if a status string says does_not_fit: judged is the gate
+        assert_eq!(zone_filter(pass(), &ev_with_d43(false, "does_not_fit")), pass());
+    }
+
+    #[test]
+    fn zone_filter_leaves_other_filters_and_broken_blocks() {
+        let fuzzy = Some("Fuzzy_match".to_string());
+        assert_eq!(zone_filter(fuzzy.clone(), &ev_with_d43(true, "does_not_fit")), fuzzy);
+        assert_eq!(zone_filter(None, &ev_with_d43(true, "does_not_fit")), None);
+        let err = serde_json::json!({"status": "error", "error": "cannot open x"});
+        assert_eq!(zone_filter(pass(), &err), pass());
+        let no_row = serde_json::json!({"status": "not_judged", "rows": [{"name": "zone_A", "judged": true, "status": "does_not_fit"}]});
+        assert_eq!(zone_filter(pass(), &no_row), pass());
+        assert_eq!(ZONE_FILTER_LABEL, "Upstream_zone_misfit");
     }
 }
