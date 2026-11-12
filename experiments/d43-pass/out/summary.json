@@ -1,0 +1,243 @@
+{
+ "J": 64,
+ "A": 0,
+ "not_judged": [],
+ "failures": [],
+ "HG00423_evidence": {
+  "status": "not_judged",
+  "top_line": "not_judged: no row is judged",
+  "judged_rows": 0,
+  "rows": [
+   {
+    "name": "zone_D43",
+    "sites": "74-116",
+    "measured": {
+     "k": 270,
+     "n": 486,
+     "n_gb": 486,
+     "d6_share": 0.5555555555555556
+    },
+    "predicted": null,
+    "status": "not_judged",
+    "judged": false,
+    "reason": "total_cn; cnv_group; spacer_cn; consensus_not_2; n_gb 486 outside 323..438; no prediction outside the plain call (K0: a tag does not fix the zone copies)"
+   },
+   {
+    "name": "zone_A",
+    "sites": "3-8",
+    "measured": {
+     "k": 100,
+     "n": 256,
+     "n_gb": 265,
+     "d6_share": 0.390625
+    },
+    "predicted": null,
+    "status": "not_judged",
+    "judged": false,
+    "reason": "no prediction outside the plain call (K0: a tag does not fix the zone copies); display only: not judged in this version"
+   },
+   {
+    "name": "zone_B",
+    "sites": "9-39",
+    "measured": {
+     "k": 170,
+     "n": 303,
+     "n_gb": 303,
+     "d6_share": 0.5610561056105611
+    },
+    "predicted": null,
+    "status": "not_judged",
+    "judged": false,
+    "reason": "no prediction outside the plain call (K0: a tag does not fix the zone copies); display only: not judged in this version"
+   },
+   {
+    "name": "zone_C",
+    "sites": "40-73",
+    "measured": {
+     "k": 267,
+     "n": 469,
+     "n_gb": 470,
+     "d6_share": 0.5692963752665245
+    },
+    "predicted": null,
+    "status": "not_judged",
+    "judged": false,
+    "reason": "no prediction outside the plain call (K0: a tag does not fix the zone copies); display only: not judged in this version"
+   },
+   {
+    "name": "after_exon9",
+    "sites": "3-6",
+    "measured": {
+     "k": 56,
+     "n": 171,
+     "n_gb": 172,
+     "d6_share": 0.32748538011695905
+    },
+    "predicted": null,
+    "status": "not_judged",
+    "judged": false,
+    "reason": "no prediction outside the plain call (K0: a tag does not fix the zone copies); display only: not judged in this version"
+   },
+   {
+    "name": "exon9",
+    "sites": "7-8",
+    "measured": {
+     "k": 48,
+     "n": 90,
+     "n_gb": 100,
+     "d6_share": 0.5333333333333333,
+     "exon9_margin": {
+      "per_site_cutoff": 0.88,
+      "per_site": [
+       {
+        "site": 7,
+        "d6": 49.0,
+        "d7": 40.0,
+        "call": {
+         "kind": "two_options",
+         "cn1": 3,
+         "prob1": 0.829,
+         "cn2": 2,
+         "prob2": 0.171
+        }
+       },
+       {
+        "site": 8,
+        "d6": 50.0,
+        "d7": 39.0,
+        "call": {
+         "kind": "two_options",
+         "cn1": 3,
+         "prob1": 0.879,
+         "cn2": 2,
+         "prob2": 0.121
+        }
+       }
+      ],
+      "average_cutoff": 0.7,
+      "average": {
+       "d6": 50.0,
+       "d7": 40.0,
+       "call": {
+        "kind": "two_options",
+        "cn1": 3,
+        "prob1": 0.856,
+        "cn2": 2,
+        "prob2": 0.144
+       }
+      }
+     }
+    },
+    "predicted": null,
+    "status": "not_judged",
+    "judged": false,
+    "reason": "no prediction outside the plain call (K0: a tag does not fix the zone copies); display only: not judged in this version"
+   },
+   {
+    "name": "block_E",
+    "sites": "83-96",
+    "measured": {
+     "k": 72,
+     "n": 127,
+     "n_gb": 127,
+     "d6_share": 0.5669291338582677
+    },
+    "predicted": null,
+    "status": "not_judged",
+    "judged": false,
+    "reason": "no prediction outside the plain call (K0: a tag does not fix the zone copies); display only: not judged in this version"
+   },
+   {
+    "name": "total_cn",
+    "sites": "-",
+    "measured": {
+     "total_cn_raw": 5.022,
+     "distance_from_integer": 0.02200000000000024
+    },
+    "predicted": null,
+    "status": "not_judged",
+    "judged": false,
+    "reason": "no prediction outside the plain call (K0: a tag does not fix the zone copies); display only: not judged in this version"
+   },
+   {
+    "name": "spacer",
+    "sites": "-",
+    "measured": {
+     "spacer_cn": 3
+    },
+    "predicted": null,
+    "status": "not_judged",
+    "judged": false,
+    "reason": "no prediction outside the plain call (K0: a tag does not fix the zone copies); display only: not judged in this version"
+   },
+   {
+    "name": "exon9_margin",
+    "sites": "7-8",
+    "measured": {
+     "per_site_cutoff": 0.88,
+     "per_site": [
+      {
+       "site": 7,
+       "d6": 49.0,
+       "d7": 40.0,
+       "call": {
+        "kind": "two_options",
+        "cn1": 3,
+        "prob1": 0.829,
+        "cn2": 2,
+        "prob2": 0.171
+       }
+      },
+      {
+       "site": 8,
+       "d6": 50.0,
+       "d7": 39.0,
+       "call": {
+        "kind": "two_options",
+        "cn1": 3,
+        "prob1": 0.879,
+        "cn2": 2,
+        "prob2": 0.121
+       }
+      }
+     ],
+     "average_cutoff": 0.7,
+     "average": {
+      "d6": 50.0,
+      "d7": 40.0,
+      "call": {
+       "kind": "two_options",
+       "cn1": 3,
+       "prob1": 0.856,
+       "cn2": 2,
+       "prob2": 0.144
+      }
+     }
+    },
+    "predicted": null,
+    "status": "not_judged",
+    "judged": false,
+    "reason": "no prediction outside the plain call (K0: a tag does not fix the zone copies); display only: not judged in this version"
+   }
+  ]
+ },
+ "hg00423_failure": null,
+ "p1": true,
+ "p2": true,
+ "controls": {
+  "C1 pins": true,
+  "C2 list": true,
+  "C3 once": true,
+  "C4 no caller change": true,
+  "C7 fresh out": true,
+  "C8 clean tree": true
+ },
+ "verdict": "Yes",
+ "z_prime": {
+  "n": 64,
+  "mean": -0.27758867915393876,
+  "sd": 1.1195487212224815,
+  "mean_flag": false
+ },
+ "calls_changed": []
+}

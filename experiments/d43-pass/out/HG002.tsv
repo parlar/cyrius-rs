@@ -1,0 +1,2 @@
+Sample	Genotype	Filter	Confidence	Activity score	Predicted phenotype	Phasing_ambiguous	Long_read_recommended
+HG002	*2/*4	PASS	0.94 (HIGH)	1.0	Intermediate Metabolizer	false	false

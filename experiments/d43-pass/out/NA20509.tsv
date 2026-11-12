@@ -1,0 +1,2 @@
+Sample	Genotype	Filter	Confidence	Activity score	Predicted phenotype	Phasing_ambiguous	Long_read_recommended
+NA20509	*4/*35	PASS	0.98 (HIGH)	1.0	Intermediate Metabolizer	false	false

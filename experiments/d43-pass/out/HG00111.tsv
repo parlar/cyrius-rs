@@ -1,0 +1,2 @@
+Sample	Genotype	Filter	Confidence	Activity score	Predicted phenotype	Phasing_ambiguous	Long_read_recommended
+HG00111	*3/*3	PASS	0.96 (HIGH)	0.0	Poor Metabolizer	false	false
