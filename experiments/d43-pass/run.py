@@ -11,6 +11,8 @@ import datetime
 import hashlib
 import json
 import math
+import os
+import re
 import statistics
 import subprocess
 import sys
@@ -120,14 +122,51 @@ def check_nocaller(repo=REPO, base=BASE_COMMIT):
     return r.stdout.strip() == "", "no change under cyrius-rs/" if r.stdout.strip() == "" else r.stdout.strip()
 
 
-def run_checks(pins, qfile, ledger, repo, base, q_sha=Q_SHA256):
-    """[(name, ok, message)] for C1-C4."""
-    out = []
-    for name, fn in (("C1 pins", lambda: check_pins(pins)), ("C2 list", lambda: check_list(qfile, q_sha)),
-                     ("C3 once", lambda: check_once(ledger)), ("C4 no caller change", lambda: check_nocaller(repo, base))):
+def check_fresh_out(out):
+    """C7: the out dir does not exist or is empty, so no stale file can be read as a result."""
+    p = Path(out)
+    if p.exists() and (not p.is_dir() or any(p.iterdir())):
+        return False, f"{out} exists and is not empty"
+    return True, f"{out} is absent or empty"
+
+
+TREE_PATHS = ["cyrius-rs", "experiments/d43-pass", ":(exclude)experiments/d43-pass/out",
+              ":(exclude)experiments/d43-pass/ledger.tsv"]
+
+
+def check_clean_tree(repo=REPO):
+    """C8: no uncommitted or untracked change under cyrius-rs/ or experiments/d43-pass/ (out/ and ledger.tsv aside)."""
+    r = subprocess.run(["git", "-C", str(repo), "status", "--porcelain", "--"] + TREE_PATHS, capture_output=True, text=True)
+    if r.returncode != 0:
+        return False, f"git status failed: {r.stderr.strip()}"
+    return r.stdout.strip() == "", "clean" if r.stdout.strip() == "" else r.stdout.strip()
+
+
+def run_checks(pins, qfile, ledger, repo, base, q_sha=Q_SHA256, out=None):
+    """[(name, ok, message)] for C1-C4, C7 (only when out is given) and C8."""
+    res = []
+    fns = [("C1 pins", lambda: check_pins(pins)), ("C2 list", lambda: check_list(qfile, q_sha)),
+           ("C3 once", lambda: check_once(ledger)), ("C4 no caller change", lambda: check_nocaller(repo, base))]
+    if out is not None:
+        fns.append(("C7 fresh out", lambda: check_fresh_out(out)))
+    fns.append(("C8 clean tree", lambda: check_clean_tree(repo)))
+    for name, fn in fns:
         ok, msg = fn()
-        out.append((name, ok, msg))
-    return out
+        res.append((name, ok, msg))
+    return res
+
+
+NAME_RE = re.compile(r"^[A-Za-z0-9]+$")
+
+
+def check_names(samples):
+    """C6: every sample name is plain alphanumeric (it becomes a file name) and none repeats."""
+    bad = [s for s in samples if not NAME_RE.match(s) or "\n" in s]
+    if bad:
+        raise ValueError(f"C6 scope: sample names must match [A-Za-z0-9]+: {bad}")
+    dup = sorted({s for s in samples if samples.count(s) > 1})
+    if dup:
+        raise ValueError(f"C6 scope: duplicate sample names: {dup}")
 
 
 def refuse_foreign(samples, q_samples):
@@ -140,6 +179,18 @@ def refuse_foreign(samples, q_samples):
 
 # ---------------------------------------------------------------- counting C5 and verdict
 
+def block_problem(ev):
+    """(zone_D43 row or None, reason or None): the reason is why the sample has no usable Evidence block."""
+    if not isinstance(ev, dict):
+        return None, "JSON or Evidence missing"
+    if ev.get("status") == "error":
+        return None, f"error block: {ev.get('error')}"
+    row = next((r for r in ev.get("rows", []) if r.get("name") == "zone_D43"), None)
+    if row is None:
+        return None, "no zone_D43 row"
+    return row, None
+
+
 def count(blocks):
     """blocks: {sample: the sample's Evidence block, or None if the JSON/Evidence is missing}. Only Q samples count."""
     judged = 0
@@ -149,15 +200,9 @@ def count(blocks):
     for sample, ev in blocks.items():
         if sample == EXTRA_SAMPLE:
             continue
-        if not isinstance(ev, dict):
-            failures.append((sample, "JSON or Evidence missing"))
-            continue
-        if ev.get("status") == "error":
-            failures.append((sample, f"error block: {ev.get('error')}"))
-            continue
-        row = next((r for r in ev.get("rows", []) if r.get("name") == "zone_D43"), None)
-        if row is None:
-            failures.append((sample, "no zone_D43 row"))
+        row, problem = block_problem(ev)
+        if problem:
+            failures.append((sample, problem))
             continue
         if row.get("judged") is True:
             judged += 1
@@ -263,7 +308,7 @@ def z_stats(blocks):
         if s == EXTRA_SAMPLE or not isinstance(ev, dict):
             continue
         for r in ev.get("rows", []):
-            if r.get("name") == "zone_D43" and r.get("judged") is True and "z_prime" in r.get("measured", {}):
+            if r.get("name") == "zone_D43" and r.get("judged") is True and "z_prime" in (r.get("measured") or {}):
                 zs.append(r["measured"]["z_prime"])
     if not zs:
         return {"n": 0, "mean": None, "sd": None, "mean_flag": False}
@@ -272,9 +317,50 @@ def z_stats(blocks):
     return {"n": len(zs), "mean": mean, "sd": sd, "mean_flag": abs(mean) > 0.5}
 
 
+def build_binaries(crate):
+    """Build the release binary and the evidence_numbers example, in the foreground. (ok, message)."""
+    cmd = ["cargo", "build", "--release", "--bin", "cyrius-rs", "--example", "evidence_numbers"]
+    r = subprocess.run(cmd, cwd=crate, capture_output=True, text=True)
+    return r.returncode == 0, f"cargo build rc={r.returncode} {r.stderr.strip()[-300:]}"
+
+
+def is_executable(path):
+    return Path(path).is_file() and os.access(path, os.X_OK)
+
+
+def run_sample(binary, bench, out, s):
+    """Run cyrius-rs on one sample. (Evidence block or None, Genotype or None)."""
+    bam = Path(bench) / f"{s}_pgx_regions.bam"
+    cmd = [str(binary), "-i", str(bam), "-o", str(out), "--id", s] + FLAGS
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        print(f"{s}: cyrius-rs exited {r.returncode}: {r.stderr.strip()[:300]}", file=sys.stderr)
+        return None, None
+    try:
+        rec = json.loads((Path(out) / f"{s}.json").read_text())[s]
+        return rec.get("Evidence"), rec.get("Genotype")
+    except (OSError, ValueError, KeyError, AttributeError):
+        return None, None
+
+
+def write_results(out, samples, q_call, blocks, call_changed):
+    with open(Path(out) / "results.tsv", "w", newline="") as fh:
+        w = csv.writer(fh, delimiter="\t")
+        w.writerow(["sample", "in_q", "call_changed", "judged", "status", "k", "n", "n_gb", "z_prime", "reason"])
+        for s in samples:
+            ev = blocks.get(s)
+            row = next((r for r in (ev or {}).get("rows", []) if r.get("name") == "zone_D43"), None) if isinstance(ev, dict) else None
+            m = (row or {}).get("measured") or {}
+            cc = call_changed.get(s, "")
+            cc = int(cc) if cc != "" else ""
+            w.writerow([s, int(s in q_call), cc, (row or {}).get("judged", ""), (row or {}).get("status", "missing"),
+                        m.get("k", ""), m.get("n", ""), m.get("n_gb", ""), m.get("z_prime", ""), (row or {}).get("reason", "")])
+
+
 def do_run(opts):
-    """Returns the exit code. check first; nothing is written before it passes."""
-    checks = run_checks(opts.pins, opts.q_samples, opts.ledger, opts.repo, opts.base, opts.q_sha256)
+    """Returns the exit code. Everything that can fail is checked before `started`; nothing is written before that."""
+    out = Path(opts.out)
+    checks = run_checks(opts.pins, opts.q_samples, opts.ledger, opts.repo, opts.base, opts.q_sha256, out=out)
     for name, ok, msg in checks:
         print(f"{name}: {'ok' if ok else 'FAIL'} - {msg}")
     if not all(ok for _, ok, _ in checks):
@@ -285,62 +371,80 @@ def do_run(opts):
     q_call = {r["sample"]: r["call"] for r in q_rows}
     samples = q_names + [EXTRA_SAMPLE]
     try:
+        check_names(samples)
         refuse_foreign(samples, q_names)
     except ValueError as e:
         print(e, file=sys.stderr)
         return 1
-    consts = frozen_constants(opts.frozen)
     binary = Path(opts.binary)
-    out = Path(opts.out)
-    out.mkdir(parents=True, exist_ok=True)
+    if not opts.skip_build:
+        ok, msg = build_binaries(Path(opts.repo) / "cyrius-rs")
+        print(f"build: {'ok' if ok else 'FAIL'} - {msg if not ok else 'cargo build --release finished'}")
+        if not ok:
+            print("run stopped: build failed", file=sys.stderr)
+            return 1
+    for label, path in (("cyrius-rs", binary), ("evidence_numbers", Path(opts.numbers))):
+        if not is_executable(path):
+            print(f"run stopped: {label} is not an executable file: {path}", file=sys.stderr)
+            return 1
+    try:
+        consts = frozen_constants(opts.frozen)
+        p1_ok, p1_rows = p1(consts)
+        p2_ok, p2_rows = p2(opts.numbers, consts)
+    except Exception as e:
+        print(f"run stopped: P1/P2 raised {type(e).__name__}: {e}", file=sys.stderr)
+        return 1
+    print(f"P1 {'holds' if p1_ok else 'FAILS'}, P2 {'holds' if p2_ok else 'FAILS'}")
+    if not (p1_ok and p2_ok):
+        print("run stopped: the catch part (P1/P2) failed, the rule is broken", file=sys.stderr)
+        return 1
     ledger = Path(opts.ledger)
     ledger.parent.mkdir(parents=True, exist_ok=True)
     head = git_head(opts.repo)
+    bin_sha = sha256_file(binary)
+    out.mkdir(parents=True, exist_ok=True)
     with open(ledger, "a") as fh:
-        fh.write(f"started\t{head}\t{sha256_file(binary)}\t{utc_now()}\n")
+        fh.write(f"started\t{head}\t{bin_sha}\t{utc_now()}\n")
+    final = "no result (aborted: unknown)"
     blocks = {}
     call_changed = {}
-    for s in samples:
-        bam = Path(opts.bench) / f"{s}_pgx_regions.bam"
-        cmd = [str(binary), "-i", str(bam), "-o", str(out), "--id", s] + FLAGS
-        r = subprocess.run(cmd, capture_output=True, text=True)
-        ev, call = None, None
-        if r.returncode == 0:
+    rc = 1
+    try:
+        try:
+            for s in samples:
+                ev, call = run_sample(binary, opts.bench, out, s)
+                blocks[s] = ev
+                call_changed[s] = (call != q_call[s]) if s in q_call else ""
+            c = count(blocks)
+            v = verdict(c["J"], c["A"], p1_ok, p2_ok, True, c["failures"])
+            hg_row, hg_problem = block_problem(blocks.get(EXTRA_SAMPLE))
+            write_results(out, samples, q_call, blocks, call_changed)
+            summary = {
+                "J": c["J"], "A": c["A"], "not_judged": c["not_judged"], "failures": c["failures"],
+                "HG00423_evidence": blocks.get(EXTRA_SAMPLE), "hg00423_failure": hg_problem,
+                "p1": p1_ok, "p2": p2_ok,
+                "controls": {name: ok for name, ok, _ in checks},
+                "verdict": v, "z_prime": z_stats(blocks),
+                "calls_changed": [s for s in q_names if call_changed[s]],
+            }
+            (out / "summary.json").write_text(json.dumps(summary, indent=1, default=str) + "\n")
+            final, rc = v, 0
+            print(f"J={c['J']} A={c['A']} failures={len(c['failures'])} p1={p1_ok} p2={p2_ok} verdict={v}")
+            print(f"hg00423_failure={hg_problem}")
+        except Exception as e:
+            final = f"no result (aborted: {type(e).__name__})"
+            print(f"run aborted: {type(e).__name__}: {e}", file=sys.stderr)
             try:
-                rec = json.loads((out / f"{s}.json").read_text())[s]
-                ev, call = rec.get("Evidence"), rec.get("Genotype")
-            except (OSError, ValueError, KeyError):
-                ev = None
-        else:
-            print(f"{s}: cyrius-rs exited {r.returncode}: {r.stderr.strip()[:300]}", file=sys.stderr)
-        blocks[s] = ev
-        call_changed[s] = (call != q_call[s]) if s in q_call else ""
-    c = count(blocks)
-    p1_ok, p1_rows = p1(consts)
-    p2_ok, p2_rows = p2(opts.numbers, consts)
-    v = verdict(c["J"], c["A"], p1_ok, p2_ok, True, c["failures"])
-    with open(out / "results.tsv", "w", newline="") as fh:
-        w = csv.writer(fh, delimiter="\t")
-        w.writerow(["sample", "in_q", "call_changed", "judged", "status", "k", "n", "n_gb", "z_prime", "reason"])
-        for s in samples:
-            ev = blocks[s]
-            row = next((r for r in (ev or {}).get("rows", []) if r.get("name") == "zone_D43"), None) if isinstance(ev, dict) else None
-            m = (row or {}).get("measured", {}) or {}
-            w.writerow([s, s in q_call, call_changed[s], (row or {}).get("judged", ""), (row or {}).get("status", "missing"),
-                        m.get("k", ""), m.get("n", ""), m.get("n_gb", ""), m.get("z_prime", ""), (row or {}).get("reason", "")])
-    summary = {
-        "J": c["J"], "A": c["A"], "not_judged": c["not_judged"], "failures": c["failures"],
-        "HG00423_evidence": blocks.get(EXTRA_SAMPLE),
-        "p1": p1_ok, "p2": p2_ok,
-        "controls": {name: ok for name, ok, _ in checks},
-        "verdict": v, "z_prime": z_stats(blocks),
-        "calls_changed": [s for s in q_names if call_changed[s]],
-    }
-    (out / "summary.json").write_text(json.dumps(summary, indent=1, default=str) + "\n")
-    with open(ledger, "a") as fh:
-        fh.write(f"finished\t{head}\t{v}\t{utc_now()}\n")
-    print(f"J={c['J']} A={c['A']} failures={len(c['failures'])} p1={p1_ok} p2={p2_ok} verdict={v}")
-    return 0
+                write_results(out, samples, q_call, blocks, call_changed)
+                aborted = {"verdict": "no result", "error": f"{type(e).__name__}: {e}", "p1": p1_ok, "p2": p2_ok,
+                           "controls": {name: ok for name, ok, _ in checks}, "done": sorted(blocks)}
+                (out / "summary.json").write_text(json.dumps(aborted, indent=1, default=str) + "\n")
+            except Exception as e2:
+                print(f"could not write the partial results: {type(e2).__name__}: {e2}", file=sys.stderr)
+    finally:
+        with open(ledger, "a") as fh:
+            fh.write(f"finished\t{head}\t{final}\t{utc_now()}\n")
+    return rc
 
 
 # ---------------------------------------------------------------- CLI
@@ -352,6 +456,7 @@ def add_common(p):
     p.add_argument("--ledger", default=str(HERE / "ledger.tsv"))
     p.add_argument("--repo", default=str(REPO))
     p.add_argument("--base", default=BASE_COMMIT)
+    p.add_argument("--out", default=str(HERE / "out"))
 
 
 def main(argv=None):
@@ -363,7 +468,7 @@ def main(argv=None):
     pr.add_argument("--bench", default=str(DEFAULT_BENCH))
     pr.add_argument("--binary", default=str(DEFAULT_BINARY))
     pr.add_argument("--numbers", default=str(DEFAULT_NUMBERS))
-    pr.add_argument("--out", default=str(HERE / "out"))
+    pr.add_argument("--skip-build", action="store_true", help="tests only: do not run cargo build before the run")
     pr.add_argument("--frozen", default=str(FROZEN_JSON))
     sub.add_parser("p1").add_argument("--frozen", default=str(FROZEN_JSON))
     pp = sub.add_parser("p2")
@@ -373,7 +478,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
 
     if a.cmd == "check":
-        res = run_checks(a.pins, a.q_samples, a.ledger, a.repo, a.base, a.q_sha256)
+        res = run_checks(a.pins, a.q_samples, a.ledger, a.repo, a.base, a.q_sha256, out=a.out)
         for name, ok, msg in res:
             print(f"{name}: {'ok' if ok else 'FAIL'} - {msg}")
         return 0 if all(ok for _, ok, _ in res) else 1
