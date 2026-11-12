@@ -294,4 +294,6 @@ pub struct FeatureFlags {
     pub kmer_validation: bool,
     /// Add `Candidate_ranking` to the JSON (output only; uncalibrated)
     pub candidate_ranking: bool,
+    /// Add an `Evidence` block to the JSON: measured against predicted per zone (output only)
+    pub evidence_table: bool,
 }

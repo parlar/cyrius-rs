@@ -9,6 +9,7 @@ pub mod count_model;
 pub mod construct_star_table;
 pub mod d7_depth;
 pub mod diplotype_caller;
+pub mod evidence;
 pub mod fuzzy_match;
 pub mod genotype_filter;
 pub mod het_check;

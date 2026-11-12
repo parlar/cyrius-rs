@@ -5,6 +5,7 @@ pub const STAR_TABLE: &str = include_str!("../data/star_table.txt");
 pub const GMM_PARAMS: &str = include_str!("../data/CYP2D6_gmm.txt");
 pub const REGION_BED: &str = include_str!("../data/CYP2D6_region_38.bed");
 pub const SNP_FILE: &str = include_str!("../data/CYP2D6_SNP_38.txt");
+pub const EVIDENCE_FROZEN_D43: &str = include_str!("../data/evidence_frozen_d43.json");
 pub const TARGET_VARIANT: &str = include_str!("../data/CYP2D6_target_variant_38.txt");
 pub const TARGET_VARIANT_HOMO: &str =
     include_str!("../data/CYP2D6_target_variant_homology_region_38.txt");
