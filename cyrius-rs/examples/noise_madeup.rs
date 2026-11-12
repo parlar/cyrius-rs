@@ -117,7 +117,9 @@ fn cases(site: &Site, locus: char, out: &mut Vec<Rec>, exp: &mut BTreeMap<String
     mk("lowq_d7", 0, 60, 50, Some(b), m100(), q(2), eb.clone());
     mk("other", 0, 60, 50, None, m100(), q(30), en.clone());
     mk("start_d7", 16, 60, 0, Some(b), m100(), q(30), eb.clone());
-    mk("mq20_d6", 0, 20, 50, Some(a), m100(), q(30), ea.clone());
+    // Reverse strand: the only lone reverse-strand read with the D6 base. Without it a counter that leaves its
+    // reverse D6 set out of the merge passes M1 (the reverse mate of `pair_same` shares its name with a forward read).
+    mk("mq20_d6", 16, 20, 50, Some(a), m100(), q(30), ea.clone());
     mk("mq37_d7", 16, 37, 50, Some(b), m100(), q(30), eb.clone());
     if site.a6.len() > 1 {
         mk("alt_allele_d6", 0, 60, 50, Some(a_last), m100(), q(30), ea.clone());

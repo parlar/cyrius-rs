@@ -186,6 +186,34 @@ def test_m1_mutant_swap(madeup, madeup_names):
 
 # ---------------------------------------------------------------- program behaviour
 
+def test_m1_strand_cover(madeup):
+    """At every site and locus the made-up BAM holds, for each of the four (base, strand) classes, a read that is
+    the only read of its name and is counted for exactly one base. Without the lone reverse-strand D6 read a
+    counter that leaves its reverse D6 set out of the merge passed every other M1 check (measured on e1d1572:
+    `d6_reg1_rev` dropped in `noise_counts.rs`, 12 of 12 tests passed)."""
+    _, hand = read_expected(madeup["expected.tsv"])
+    strands = {}
+    with pysam.AlignmentFile(str(madeup["madeup.bam"]), "rb") as bam:
+        for r in bam.fetch(until_eof=True):
+            strands.setdefault(r.query_name, []).append("rev" if r.is_reverse else "fwd")
+    classes = {}
+    lone = 0
+    for name, (site, in_d6, in_d7) in hand.items():
+        if in_d6 == in_d7 or len(strands.get(name, ())) != 1:
+            continue
+        m = re.fullmatch(r"s(\d+)_([67])_.+", name)
+        assert m and int(m.group(1)) == site, name
+        lone += 1
+        classes.setdefault((site, m.group(2)), set()).add(("D6" if in_d6 else "D7", strands[name][0]))
+    want = {("D6", "fwd"), ("D6", "rev"), ("D7", "fwd"), ("D7", "rev")}
+    pairs = [(i, locus) for i in range(N_SITES) for locus in "67"]
+    short = {p: sorted(want - classes.get(p, set())) for p in pairs if want - classes.get(p, set())}
+    print(f"\nM1 strand cover: site-locus pairs checked {len(pairs)}, lone single-base reads {lone}, "
+          f"pairs missing a (base, strand) class {len(short)}")
+    assert len(pairs) == 2 * N_SITES == 234
+    assert not short, f"{len(short)} site-locus pairs lack a class, e.g. {list(short.items())[:3]}"
+
+
 def test_m1_no_chr22_contig(example_bins, tmp_path):
     bam = tmp_path / "nochr22.bam"
     header = {"HD": {"VN": "1.6", "SO": "coordinate"}, "SQ": [{"SN": "chr1", "LN": 1_000_000}]}
