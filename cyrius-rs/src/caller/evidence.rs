@@ -557,14 +557,13 @@ pub fn coverage(numbers: &Numbers, f: &Frozen) -> Result<(), Vec<String>> {
     }
 }
 
-fn cn_prob_json(p: &Option<crate::depth_calling::copy_number_call::CnProb>, cutoff: f64) -> serde_json::Value {
+fn cn_prob_json(p: &Option<crate::depth_calling::copy_number_call::CnProb>) -> serde_json::Value {
     use crate::depth_calling::copy_number_call::CnProb;
     match p {
         None => serde_json::Value::Null,
         Some(CnProb::Single(cn)) => serde_json::json!({"kind": "single", "cn": cn}),
         Some(CnProb::TwoOptions { cn1, prob1, cn2, prob2 }) => serde_json::json!({
             "kind": "two_options", "cn1": cn1, "prob1": prob1, "cn2": cn2, "prob2": prob2,
-            "cutoff": cutoff, "passes_cutoff": *prob1 > cutoff,
         }),
     }
 }
@@ -583,7 +582,7 @@ pub fn exon9_margin(d6: &[HashSet<String>], d7: &[HashSet<String>], total_cn: Op
         c2s.push(c2);
         let r = call_reg1_cn(total_cn, c1, c2, 3.0);
         per_site.push(serde_json::json!({
-            "site": i, "d6": c1, "d7": c2, "call": cn_prob_json(&r[0], 0.88),
+            "site": i, "d6": c1, "d7": c2, "call": cn_prob_json(&r[0]),
         }));
     }
     let mean_c1 = (c1s.iter().sum::<f64>() / c1s.len() as f64).round();
@@ -593,7 +592,7 @@ pub fn exon9_margin(d6: &[HashSet<String>], d7: &[HashSet<String>], total_cn: Op
         "per_site_cutoff": 0.88,
         "per_site": per_site,
         "average_cutoff": 0.70,
-        "average": {"d6": mean_c1, "d7": mean_c2, "call": cn_prob_json(&r[0], 0.70)},
+        "average": {"d6": mean_c1, "d7": mean_c2, "call": cn_prob_json(&r[0])},
     })
 }
 
@@ -657,7 +656,13 @@ pub fn block(
         } else {
             status = "not_judged";
             judged = false;
-            reason = if is_plain { DISPLAY_ONLY.to_string() } else { format!("{K0_REASON}; {DISPLAY_ONLY}") };
+            let mut r = if is_plain { DISPLAY_ONLY.to_string() } else { format!("{K0_REASON}; {DISPLAY_ONLY}") };
+            if cn.is_none() {
+                r = format!("cell missing; {r}");
+            } else if n == 0 {
+                r = format!("no voters (n = 0); {r}");
+            }
+            reason = r;
         }
         if name == "exon9" {
             measured["exon9_margin"] = margin.clone();
@@ -693,12 +698,16 @@ pub fn block(
     let judged_rows = rows.iter().filter(|r| r["judged"] == json!(true)).count();
     let status = if judged_rows == 0 { "not_judged" } else { rows[0]["status"].as_str().unwrap() };
     let top_line = if judged_rows == 0 {
-        "no row is judged".to_string()
-    } else if status == "does_not_fit" {
-        let share = rows[0]["measured"]["d6_share"].as_f64().unwrap_or(f64::NAN);
-        format!("does_not_fit: zone_D43 measured d6_share {share:.3}, predicted 0.5")
+        "not_judged: no row is judged".to_string()
+    } else if let Some(r) = rows.iter().find(|r| r["status"] == "does_not_fit") {
+        let share = r["measured"]["d6_share"].as_f64().unwrap_or(f64::NAN);
+        format!(
+            "does_not_fit: {} measured d6_share {share:.3}, predicted {}",
+            r["name"].as_str().unwrap(),
+            r["predicted"]
+        )
     } else {
-        "no judged row does not fit".to_string()
+        format!("{status}: no judged row does not fit")
     };
     json!({"status": status, "top_line": top_line, "judged_rows": judged_rows, "rows": rows})
 }
@@ -1007,7 +1016,7 @@ mod tests {
         assert_eq!(d43(&b)["status"], "fits");
         assert_eq!(b["status"], "fits");
         assert_eq!(b["judged_rows"], 1);
-        assert_eq!(b["top_line"], "no judged row does not fit");
+        assert_eq!(b["top_line"], "fits: no judged row does not fit");
         assert_eq!(d43(&b)["predicted"], 0.5);
         let rows = b["rows"].as_array().unwrap();
         assert_eq!(rows.len(), 10);
@@ -1044,27 +1053,75 @@ mod tests {
             assert!(r["predicted"].is_null(), "{r}");
             assert!(r["reason"].as_str().unwrap().contains("K0: a tag does not fix the zone copies"));
         }
-        assert_eq!(b["top_line"], "no row is judged");
+        assert_eq!(b["top_line"], "not_judged: no row is judged");
     }
 
     #[test]
     fn exon9_margin_matches_call_reg1_cn() {
         use crate::depth_calling::copy_number_call::call_reg1_cn;
         let mk = |n: usize| -> HashSet<String> { (0..n).map(|i| format!("r{i}")).collect() };
-        for (a, b) in [(60usize, 30usize), (58, 31)] {
-            let mut d6 = vec![HashSet::new(); 9];
-            let mut d7 = vec![HashSet::new(); 9];
-            d6[7] = mk(a);
-            d7[7] = mk(b);
-            d6[8] = mk(a);
-            d7[8] = mk(b);
-            let m = exon9_margin(&d6, &d7, Some(4));
-            let direct = call_reg1_cn(Some(4), a as f64, b as f64, 3.0);
-            let want = cn_prob_json(&direct[0], 0.88);
-            assert_eq!(m["per_site"][0]["call"], want);
-            assert_eq!(m["per_site"][1]["call"], want);
-            let avg = call_reg1_cn(Some(4), a as f64, b as f64, 3.0);
-            assert_eq!(m["average"]["call"], cn_prob_json(&avg[0], 0.70));
+        let mut d6 = vec![HashSet::new(); 9];
+        let mut d7 = vec![HashSet::new(); 9];
+        d6[7] = mk(60);
+        d7[7] = mk(30);
+        d6[8] = mk(58);
+        d7[8] = mk(31);
+        let m = exon9_margin(&d6, &d7, Some(4));
+        let j = |a: f64, b: f64| cn_prob_json(&call_reg1_cn(Some(4), a, b, 3.0)[0]);
+        assert_eq!(m["per_site"][0]["call"], j(60.0, 30.0));
+        assert_eq!(m["per_site"][1]["call"], j(58.0, 31.0));
+        // d6 mean 59, d7 mean 30.5 rounds to 31, as in call_exon9gc
+        assert_eq!(m["average"]["call"], j(59.0, 31.0));
+        assert_eq!(m["average"]["d7"], 31.0);
+        assert!(m["per_site"][0]["call"].get("passes_cutoff").is_none());
+    }
+
+    fn d43_case(depth: f64, k: usize, n: usize, n_gb: usize) -> serde_json::Value {
+        block(&plain_view(), &nums(depth, 0, k, n, n_gb), &[], &[], &frozen())
+    }
+
+    #[test]
+    fn coverage_voter_share_bound() {
+        let b = d43_case(40.0, 175, 350, 400);
+        assert_unjudged(&b, "voter share");
+        // exactly 0.88 is judged
+        assert_eq!(d43_case(40.0, 176, 352, 400)["rows"][0]["judged"], true);
+    }
+
+    #[test]
+    fn coverage_n_gb_bounds() {
+        for g in [323usize, 438] {
+            assert_eq!(d43_case(40.0, g / 2, g, g)["rows"][0]["judged"], true, "{g}");
         }
+        for g in [322usize, 439] {
+            assert_unjudged(&d43_case(40.0, g / 2, g, g), "n_gb");
+        }
+    }
+
+    #[test]
+    fn coverage_depth_exactly_30_is_judged() {
+        assert_eq!(d43_case(30.0, 200, 400, 400)["rows"][0]["judged"], true);
+    }
+
+    #[test]
+    fn coverage_n_gb_zero() {
+        assert_unjudged(&d43_case(40.0, 0, 0, 0), "n_gb 0");
+    }
+
+    #[test]
+    fn empty_and_missing_zone_rows_say_so() {
+        let f = frozen();
+        let mut nm = nums(40.0, 0, 200, 400, 400);
+        nm.cells.iter_mut().find(|c| c.cell == "B").unwrap().n = 0;
+        nm.cells.retain(|c| c.cell != "C");
+        let b = block(&plain_view(), &nm, &[], &[], &f);
+        let r = |name: &str| {
+            b["rows"].as_array().unwrap().iter().find(|r| r["name"] == name).unwrap()["reason"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        assert!(r("zone_B").contains("no voters"));
+        assert!(r("zone_C").contains("cell missing"));
     }
 }
