@@ -26,13 +26,19 @@ plus three simple checks (option 1); this design (option 1).
 
 ## The contract (made a test on the whole output)
 
-1. Without `--evidence-table`: JSON and TSV output byte-identical to master on every benchmark BAM.
-2. With it: identical except for the added `Evidence` block. `Genotype`, `Filter` and every other key unchanged.
+The baseline is the build of commit **`5671615`** (master when this was written), not a moving master.
+
+1. Without `--evidence-table`: TSV byte-identical to the baseline on every benchmark BAM; JSON equal to the
+   baseline key by key and value by value, with exactly two allowed differences: `Tool_commit` (it names the build)
+   and the new key `Flags.evidence_table` (false). Every other key, including every existing entry of `Flags`, is
+   compared exactly.
+2. With it: the same comparison, with `Flags.evidence_table` true and one added top-level key, `Evidence`.
    **Checked on made-up BAMs only.** The block holds per-zone CYP2D6 numbers, so it is not run on a benchmark or
    held-out BAM before the benchmark test's plan is locked (the "no peeking" rule).
 3. Every row has: `name`, `sites`, `measured`, `predicted` (or null), `status`, `judged` (true or false), `reason`.
-4. A row is `judged: true` only where the experiment measured it: the D43 row, on a plain 4-copy call, at a
-   control depth of 30x or more. Every other row is `judged: false`. In this version no status changes PASS.
+4. A row is `judged: true` only where the experiment measured it: the D43 row, when the plain-call predicate
+   and the coverage conditions below all hold. Every other row is `judged: false`. In this version no status
+   changes PASS.
 5. The frozen constants are read from one data file with the sha256 of `ref_results.json`
    (`094e5e4d1217afbb...`) written in it. A test checks the values against that file.
 
@@ -40,7 +46,7 @@ plus three simple checks (option 1); this design (option 1).
 
 | Row | Sites | Measured | Predicted | Judged |
 |---|---|---|---|---|
-| Zone D (upstream) | 74-116 | k = CYP2D6 voters, n = all voters; one vote per fragment; thinned to 30x | CYP2D6 share from the call (0.5 for a plain call) | **yes** for a plain 4-copy call at depth >= 30x; else no |
+| Zone D (upstream) | 74-116 | k = CYP2D6 voters, n = all voters; one vote per fragment; thinned to 30x | 0.5 for a plain call, else null | **yes** when the predicate and the coverage conditions hold; else no |
 | Zone A | 3-8 | same | same | no |
 | Zone B | 9-39 | same | same | no |
 | Zone C | 40-73 | same | same | no |
@@ -50,6 +56,28 @@ plus three simple checks (option 1); this design (option 1).
 | Total copy number | - | `Total_CN_raw` and its distance from the nearest whole number | - | no |
 | Spacer | - | `Spacer_CN` | per-tag table (tags without a known spacer: no prediction) | no |
 | Exon 9 margin | 7-8 | the probabilities against the cut-offs 0.88 (per site) and 0.70 (average) | - | no |
+
+**Predictions.** Only for a plain call: every zone row, the 3-6 and 7-8 rows and block E predict a CYP2D6 share
+of 0.5. For every other call `predicted` is null, with the reason "no prediction outside the plain call (K0: a tag
+does not fix the zone copies)". Predictions are never taken from `CNV_consensus`: it is built from the same
+reads, so it would compare the data with itself. A missing consensus makes the call not plain.
+
+**Plain-call predicate** (all must hold): `Total_CN` = 4; `CNV_group` = `cn2`; `Spacer_CN` = 2; every field of
+`CNV_consensus` other than `rep` (`exon9_and_downstream`, `exon9_to_intron4`, `intron4_to_intron1`,
+`intron1_upstream`) is present and equals 2; `Exon9_CN` is null or 2; `Genotype` is not null.
+
+**Coverage conditions for the judged row** (all must hold; each is gene-blind, so it reads no base):
+- control depth `D` >= 30 (the thinning then reaches 30x);
+- every one of the 43 sites of D43 has at least one counted read name at either locus;
+- `n_gb` (distinct D43 fragments at 30x, gene-blind) lies in the measured range of the 147 normal samples,
+  **323 to 438** (`RF/run/s2a/gb_s2a.tsv`, plain rows; measured 2026-11-12);
+- voters / `n_gb` >= 0.88 (control R3 of the experiment).
+Outside any of these the row is shown with `judged: false` and the failed condition named. The caller's own
+consensus needs only 15 of the 43 sites; that does not count as coverage here.
+
+**Made-up cases that pass the numeric gate in part and must stay unjudged** (tests): a plain call with D = 29.9;
+a plain call with D = 40 and 20 of the 43 sites without reads; a plain call with `n_gb` = 300; a `cn2` call with
+`Spacer_CN` 3; a plain call with `Exon9_CN` 1; a call with a missing `intron1_upstream` consensus.
 
 **The judged rule (D43, plain call), exactly as frozen:**
 `z = (2k - n)/sqrt(n)`; `z' = (z - 0.24845199749997662) / 1.0`; the row does not fit if `|z'| > 3.3306364207858916`
@@ -73,8 +101,8 @@ judged. In this version the block's status decides nothing.
 ## How failures show
 
 - A row that cannot be computed (no voters, no site in the BAM) says so in `reason`. It never says `fits`.
-- Thin input, depth below 30x, total other than 4, or a non-plain call: the rows are shown with
-  `judged: false` and the reason.
+- A failed predicate or coverage condition (thin input among them): the rows are shown with `judged: false` and
+  the condition named.
 - An error in the evidence code must not change the call: the block then holds one `error` line.
 
 ## Not in this version
