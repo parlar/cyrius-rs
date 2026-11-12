@@ -54,7 +54,7 @@ The baseline is the build of commit **`5671615`** (master when this was written)
 | Exon 9 | 7-8 | same, plus the per-site probabilities that `call_exon9gc` already computes | same | no |
 | Block E | 83-96 | same | same | no |
 | Total copy number | - | `Total_CN_raw` and its distance from the nearest whole number | - | no |
-| Spacer | - | `Spacer_CN` | per-tag table (tags without a known spacer: no prediction) | no |
+| Spacer | - | `Spacer_CN` | 2 for a plain call, else null | no |
 | Exon 9 margin | 7-8 | the probabilities against the cut-offs 0.88 (per site) and 0.70 (average) | - | no |
 
 **Predictions.** Only for a plain call: every zone row, the 3-6 and 7-8 rows and block E predict a CYP2D6 share
