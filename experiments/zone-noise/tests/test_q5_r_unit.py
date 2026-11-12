@@ -452,6 +452,7 @@ def test_r6_label_one_mean_reading():
     assert set(lab) == {"direction_1", "direction_2", "pooled", "reading", "labelled"}
     assert lab["reading"] == analysis.LABEL_READING == "one mean over all planted samples of the row"
     assert lab["labelled"] is lab["pooled"]["below_0_9"]
+    assert analysis.LABEL_PI == 0.9 and lab["labelled"] is bool(lab["pooled"]["mean_pi"] < 0.9)
     p1 = np.array(row["directions"]["1"]["pi"])
     p2 = np.array(row["directions"]["2"]["pi"])
     assert lab["direction_1"]["mean_pi"] == pytest.approx(p1.mean())

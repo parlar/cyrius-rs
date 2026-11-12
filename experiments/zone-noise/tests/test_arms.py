@@ -1456,6 +1456,12 @@ def test_s5_labels_on_every_block(world, chain1, frozen, tmp_path, monkeypatch):
     res_d = json.loads((repo / ZN / "result.json").read_text())
     outcomes["pooled tripwire"] = label_problems(res_d, False, False, True)
     assert st5 == 2 and any("pooled" in x for x in res_d["status"]["verdict_withheld"])
+    # amendment 1 H1: a labelled run grants nothing (run_s5 applies gate_under_labels); the healthy run grants a row
+    assert any(r["may_touch_pass"] for r in res_a["pass_gate"]["value"]["rows"])
+    assert res_b["pass_gate"]["value"]["rows"], "the spent copy of the healthy run has gate rows"
+    for tag, res in (("spent", res_b), ("R3 dead at S4", res_c), ("pooled tripwire", res_d)):
+        rows = res["pass_gate"]["value"]["rows"]
+        assert all(r["may_touch_pass"] is False and r["reason"].startswith("the run is labelled") for r in rows), tag
     # the mutant: a labeller that leaves one block (R8) unlabelled; the same check names exactly that block
     real_label = analysis.label_blocks
     monkeypatch.setattr(analysis, "label_blocks", lambda blocks, status: {**real_label(blocks, status), "R8": blocks["R8"]})
