@@ -1,0 +1,2 @@
+Sample	Genotype	Filter	Confidence	Activity score	Predicted phenotype	Phasing_ambiguous	Long_read_recommended
+NA19908	*1/*46;*43/*45	More_than_one_possible_genotype	0.81 (MEDIUM)	2.0;n/a	Normal Metabolizer;Indeterminate	true	true
