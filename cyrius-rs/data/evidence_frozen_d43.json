@@ -1,4 +1,4 @@
 {"source": "experiments/zone-noise/ref_results.json", "source_sha256": "094e5e4d1217afbbe7ef323a4a3404aed10f452170425c2116ac909b166e889a",
- "result_commit": "8ce9c13", "cell": "D43", "direction": "1", "b_ref": 0.24845199749997662, "s_star": 1.0,
- "cut": 3.3306364207858916, "cut_k_rows": 3, "m_fit": 61, "n_gb_min": 323, "n_gb_max": 438,
- "voter_share_min": 0.88, "depth_target": 30.0}
+ "result_commit": "8ce9c13", "cell": "D43", "direction": "1", "b_ref": "0.24845199749997662", "s_star": "1.0",
+ "cut": "3.3306364207858916", "cut_k_rows": 3, "m_fit": 61, "n_gb_min": 323, "n_gb_max": 438,
+ "voter_share_min": "0.88", "depth_target": "30.0"}

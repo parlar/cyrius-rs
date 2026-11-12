@@ -102,9 +102,13 @@ pub fn frozen() -> Frozen {
     const FILE: &str = "evidence_frozen_d43.json";
     let v: serde_json::Value = serde_json::from_str(crate::data::EVIDENCE_FROZEN_D43)
         .unwrap_or_else(|e| panic!("{FILE}: bad JSON: {e}"));
+    // Floats are stored as strings and parsed with std (correctly rounded), so no
+    // crate-wide serde_json feature is needed for bit-exact values.
     let f = |k: &str| {
-        v[k].as_f64()
-            .unwrap_or_else(|| panic!("{FILE}: missing number {k}"))
+        v[k].as_str()
+            .unwrap_or_else(|| panic!("{FILE}: {k} must be a string"))
+            .parse::<f64>()
+            .unwrap_or_else(|e| panic!("{FILE}: bad float {k}: {e}"))
     };
     let u = |k: &str| {
         v[k].as_u64()
