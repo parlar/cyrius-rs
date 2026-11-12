@@ -460,6 +460,249 @@ pub fn numbers(
     Ok((n, c.d6, c.d7))
 }
 
+// ------------------------------------------------- predicate, coverage and rows
+
+const K0_REASON: &str = "no prediction outside the plain call (K0: a tag does not fix the zone copies)";
+const DISPLAY_ONLY: &str = "display only: not judged in this version";
+
+/// The fields of the finished call that the plain-call predicate reads.
+#[derive(Debug, Clone, Default)]
+pub struct CallView<'a> {
+    pub total_cn: Option<u32>,
+    pub cnv_group: Option<&'a str>,
+    pub spacer_cn: Option<u32>,
+    /// `rep,a,b,c,d` as in `main.rs` `consensus_str`; "None" marks a missing field.
+    pub cnv_consensus: Option<&'a str>,
+    pub exon9_cn: Option<u32>,
+    pub genotype: Option<&'a str>,
+    pub total_cn_raw: Option<f64>,
+}
+
+/// Plain call: Total_CN 4, cn2, Spacer_CN 2, consensus fields a..d all 2, Exon9_CN null or
+/// 2, Genotype present. Err lists every failed condition by name.
+pub fn plain_call(c: &CallView) -> Result<(), Vec<&'static str>> {
+    let mut bad = Vec::new();
+    if c.total_cn != Some(4) {
+        bad.push("total_cn");
+    }
+    if c.cnv_group != Some("cn2") {
+        bad.push("cnv_group");
+    }
+    if c.spacer_cn != Some(2) {
+        bad.push("spacer_cn");
+    }
+    let fields: Option<Vec<Option<u32>>> = c.cnv_consensus.and_then(|s| {
+        let parts: Vec<&str> = s.split(',').collect();
+        if parts.len() != 5 {
+            return None;
+        }
+        Some(parts[1..].iter().map(|p| p.trim().parse::<u32>().ok()).collect())
+    });
+    match fields {
+        None => bad.push("consensus_missing"),
+        Some(v) => {
+            if v.iter().any(|x| x.is_none()) {
+                bad.push("consensus_missing");
+            } else if v.iter().any(|x| *x != Some(2)) {
+                bad.push("consensus_not_2");
+            }
+        }
+    }
+    if !matches!(c.exon9_cn, None | Some(2)) {
+        bad.push("exon9_cn");
+    }
+    if c.genotype.is_none() {
+        bad.push("genotype");
+    }
+    if bad.is_empty() {
+        Ok(())
+    } else {
+        Err(bad)
+    }
+}
+
+fn cell<'a>(numbers: &'a Numbers, name: &str) -> Option<&'a CellNumbers> {
+    numbers.cells.iter().find(|c| c.cell == name)
+}
+
+/// Coverage conditions of the judged D43 row; Err names each failure with its value.
+pub fn coverage(numbers: &Numbers, f: &Frozen) -> Result<(), Vec<String>> {
+    let mut bad = Vec::new();
+    if !(numbers.depth >= f.depth_target) {
+        bad.push(format!("depth {} < {}", numbers.depth, f.depth_target));
+    }
+    if numbers.sites_without_reads_d43 != 0 {
+        bad.push(format!("{} of 43 D43 sites without reads", numbers.sites_without_reads_d43));
+    }
+    match cell(numbers, "D43") {
+        None => bad.push("D43 cell missing from numbers".to_string()),
+        Some(d) => {
+            if d.n_gb < f.n_gb_min || d.n_gb > f.n_gb_max {
+                bad.push(format!("n_gb {} outside {}..{}", d.n_gb, f.n_gb_min, f.n_gb_max));
+            }
+            if d.n_gb == 0 {
+                bad.push("voter share undefined (n_gb 0)".to_string());
+            } else {
+                let share = d.n as f64 / d.n_gb as f64;
+                if share < f.voter_share_min {
+                    bad.push(format!("voter share {:.3} < {}", share, f.voter_share_min));
+                }
+            }
+        }
+    }
+    if bad.is_empty() {
+        Ok(())
+    } else {
+        Err(bad)
+    }
+}
+
+fn cn_prob_json(p: &Option<crate::depth_calling::copy_number_call::CnProb>, cutoff: f64) -> serde_json::Value {
+    use crate::depth_calling::copy_number_call::CnProb;
+    match p {
+        None => serde_json::Value::Null,
+        Some(CnProb::Single(cn)) => serde_json::json!({"kind": "single", "cn": cn}),
+        Some(CnProb::TwoOptions { cn1, prob1, cn2, prob2 }) => serde_json::json!({
+            "kind": "two_options", "cn1": cn1, "prob1": prob1, "cn2": cn2, "prob2": prob2,
+            "cutoff": cutoff, "passes_cutoff": *prob1 > cutoff,
+        }),
+    }
+}
+
+/// Exon-9 margin: `call_reg1_cn` on sites 7 and 8 and on the rounded means, as
+/// `call_exon9gc` does, with the cut-offs 0.88 (per site) and 0.70 (average). Decides nothing.
+pub fn exon9_margin(d6: &[HashSet<String>], d7: &[HashSet<String>], total_cn: Option<u32>) -> serde_json::Value {
+    use crate::depth_calling::copy_number_call::call_reg1_cn;
+    let mut c1s = Vec::new();
+    let mut c2s = Vec::new();
+    let mut per_site = Vec::new();
+    for i in [7usize, 8] {
+        let c1 = d6.get(i).map_or(0, |s| s.len()) as f64;
+        let c2 = d7.get(i).map_or(0, |s| s.len()) as f64;
+        c1s.push(c1);
+        c2s.push(c2);
+        let r = call_reg1_cn(total_cn, c1, c2, 3.0);
+        per_site.push(serde_json::json!({
+            "site": i, "d6": c1, "d7": c2, "call": cn_prob_json(&r[0], 0.88),
+        }));
+    }
+    let mean_c1 = (c1s.iter().sum::<f64>() / c1s.len() as f64).round();
+    let mean_c2 = (c2s.iter().sum::<f64>() / c2s.len() as f64).round();
+    let r = call_reg1_cn(total_cn, mean_c1, mean_c2, 3.0);
+    serde_json::json!({
+        "per_site_cutoff": 0.88,
+        "per_site": per_site,
+        "average_cutoff": 0.70,
+        "average": {"d6": mean_c1, "d7": mean_c2, "call": cn_prob_json(&r[0], 0.70)},
+    })
+}
+
+/// The evidence block: `{status, top_line, judged_rows, rows}`.
+pub fn block(
+    c: &CallView,
+    numbers: &Numbers,
+    d6: &[HashSet<String>],
+    d7: &[HashSet<String>],
+    f: &Frozen,
+) -> serde_json::Value {
+    use serde_json::{json, Value};
+    let plain = plain_call(c);
+    let cov = coverage(numbers, f);
+    let is_plain = plain.is_ok();
+    let zone_pred = if is_plain { json!(0.5) } else { Value::Null };
+
+    let mut failures: Vec<String> = Vec::new();
+    if let Err(v) = &plain {
+        failures.extend(v.iter().map(|s| s.to_string()));
+    }
+    if let Err(v) = &cov {
+        failures.extend(v.iter().cloned());
+    }
+    let d43_judged = failures.is_empty();
+
+    let margin = exon9_margin(d6, d7, c.total_cn);
+    let zone = |name: &str, sites: &str, cellname: &str| -> Value {
+        let cn = cell(numbers, cellname);
+        let (k, n, n_gb) = cn.map_or((0, 0, 0), |x| (x.k, x.n, x.n_gb));
+        let share = if n == 0 { Value::Null } else { json!(k as f64 / n as f64) };
+        let mut measured = json!({"k": k, "n": n, "n_gb": n_gb, "d6_share": share});
+        let (status, judged, reason);
+        if cellname == "D43" {
+            if d43_judged {
+                match judged_rule(k, n, f) {
+                    Some((zp, bad)) => {
+                        let z = z_score(k, n).unwrap();
+                        measured["z"] = json!(z);
+                        measured["z_prime"] = json!(zp);
+                        measured["cut"] = json!(f.cut);
+                        status = if bad { "does_not_fit" } else { "fits" };
+                        judged = true;
+                        reason = "judged: plain call, coverage inside the measured range".to_string();
+                    }
+                    None => {
+                        status = "not_judged";
+                        judged = false;
+                        reason = "no voters (n = 0): no z".to_string();
+                    }
+                }
+            } else {
+                status = "not_judged";
+                judged = false;
+                let mut r = failures.join("; ");
+                if !is_plain {
+                    r = format!("{r}; {K0_REASON}");
+                }
+                reason = r;
+            }
+        } else {
+            status = "not_judged";
+            judged = false;
+            reason = if is_plain { DISPLAY_ONLY.to_string() } else { format!("{K0_REASON}; {DISPLAY_ONLY}") };
+        }
+        if name == "exon9" {
+            measured["exon9_margin"] = margin.clone();
+        }
+        json!({"name": name, "sites": sites, "measured": measured, "predicted": zone_pred,
+               "status": status, "judged": judged, "reason": reason})
+    };
+    let plain_reason = if is_plain { DISPLAY_ONLY.to_string() } else { format!("{K0_REASON}; {DISPLAY_ONLY}") };
+    let other = |name: &str, sites: &str, measured: Value, predicted: Value| -> Value {
+        json!({"name": name, "sites": sites, "measured": measured, "predicted": predicted,
+               "status": "not_judged", "judged": false, "reason": plain_reason})
+    };
+
+    let rows = vec![
+        zone("zone_D43", "74-116", "D43"),
+        zone("zone_A", "3-8", "A"),
+        zone("zone_B", "9-39", "B"),
+        zone("zone_C", "40-73", "C"),
+        zone("after_exon9", "3-6", "A1"),
+        zone("exon9", "7-8", "A2"),
+        zone("block_E", "83-96", "E"),
+        other(
+            "total_cn",
+            "-",
+            json!({"total_cn_raw": c.total_cn_raw,
+                   "distance_from_integer": c.total_cn_raw.map(|r| (r - r.round()).abs())}),
+            Value::Null,
+        ),
+        other("spacer", "-", json!({"spacer_cn": c.spacer_cn}), if is_plain { json!(2) } else { Value::Null }),
+        other("exon9_margin", "7-8", margin, Value::Null),
+    ];
+
+    let judged_rows = rows.iter().filter(|r| r["judged"] == json!(true)).count();
+    let status = if judged_rows == 0 { "not_judged" } else { rows[0]["status"].as_str().unwrap() };
+    let top_line = if judged_rows == 0 {
+        "no row is judged".to_string()
+    } else if status == "does_not_fit" {
+        let share = rows[0]["measured"]["d6_share"].as_f64().unwrap_or(f64::NAN);
+        format!("does_not_fit: zone_D43 measured d6_share {share:.3}, predicted 0.5")
+    } else {
+        "no judged row does not fit".to_string()
+    };
+    json!({"status": status, "top_line": top_line, "judged_rows": judged_rows, "rows": rows})
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -649,5 +892,179 @@ mod tests {
         let (d2, k2, n2) = below.unwrap();
         assert!(d2 > 0.0 && d2 < 1e-3, "margin below cut {d2}");
         assert!(!judged_rule(k2, n2, &f).unwrap().1);
+    }
+
+    // ---- Task 3: predicate, coverage, rows
+
+    fn plain_view() -> CallView<'static> {
+        CallView {
+            total_cn: Some(4),
+            cnv_group: Some("cn2"),
+            spacer_cn: Some(2),
+            cnv_consensus: Some("4,2,2,2,2"),
+            exon9_cn: None,
+            genotype: Some("*1/*2"),
+            total_cn_raw: Some(3.97),
+        }
+    }
+
+    fn nums(depth: f64, nogaps: usize, k: usize, n: usize, n_gb: usize) -> Numbers {
+        Numbers {
+            depth,
+            q: 1.0,
+            cells: CELLS
+                .iter()
+                .map(|(name, _)| CellNumbers {
+                    cell: name,
+                    k: if *name == "D43" { k } else { 100 },
+                    n: if *name == "D43" { n } else { 200 },
+                    n_gb: if *name == "D43" { n_gb } else { 210 },
+                })
+                .collect(),
+            sites_without_reads_d43: nogaps,
+        }
+    }
+
+    fn d43(b: &serde_json::Value) -> &serde_json::Value {
+        &b["rows"][0]
+    }
+
+    fn assert_unjudged(b: &serde_json::Value, needle: &str) {
+        assert_eq!(d43(b)["name"], "zone_D43");
+        assert_eq!(d43(b)["judged"], false);
+        assert_eq!(d43(b)["status"], "not_judged");
+        let r = d43(b)["reason"].as_str().unwrap();
+        assert!(r.contains(needle), "{r:?} lacks {needle:?}");
+        assert_eq!(b["status"], "not_judged");
+        assert_eq!(b["judged_rows"], 0);
+    }
+
+    #[test]
+    fn unjudged_depth() {
+        let f = frozen();
+        let b = block(&plain_view(), &nums(29.9, 0, 200, 400, 400), &[], &[], &f);
+        assert_unjudged(&b, "depth 29.9 < 30");
+    }
+
+    #[test]
+    fn unjudged_sites_without_reads() {
+        let f = frozen();
+        let b = block(&plain_view(), &nums(40.0, 20, 200, 400, 400), &[], &[], &f);
+        assert_unjudged(&b, "20 of 43");
+    }
+
+    #[test]
+    fn unjudged_n_gb() {
+        let f = frozen();
+        let b = block(&plain_view(), &nums(40.0, 0, 150, 300, 300), &[], &[], &f);
+        assert_unjudged(&b, "n_gb 300");
+    }
+
+    #[test]
+    fn unjudged_spacer() {
+        let f = frozen();
+        let mut v = plain_view();
+        v.spacer_cn = Some(3);
+        let b = block(&v, &nums(40.0, 0, 200, 400, 400), &[], &[], &f);
+        assert_unjudged(&b, "spacer_cn");
+    }
+
+    #[test]
+    fn unjudged_exon9() {
+        let f = frozen();
+        let mut v = plain_view();
+        v.exon9_cn = Some(1);
+        let b = block(&v, &nums(40.0, 0, 200, 400, 400), &[], &[], &f);
+        assert_unjudged(&b, "exon9_cn");
+    }
+
+    #[test]
+    fn unjudged_missing_consensus() {
+        let f = frozen();
+        let mut v = plain_view();
+        v.cnv_consensus = Some("4,2,2,2,None");
+        let b = block(&v, &nums(40.0, 0, 200, 400, 400), &[], &[], &f);
+        assert_unjudged(&b, "consensus_missing");
+        assert_eq!(plain_call(&v), Err(vec!["consensus_missing"]));
+        v.cnv_consensus = Some("4,2,2,3,2");
+        assert_eq!(plain_call(&v), Err(vec!["consensus_not_2"]));
+    }
+
+    #[test]
+    fn plain_call_lists_all_failures() {
+        let mut v = plain_view();
+        v.total_cn = Some(3);
+        v.genotype = None;
+        v.spacer_cn = Some(3);
+        assert_eq!(plain_call(&v), Err(vec!["total_cn", "spacer_cn", "genotype"]));
+    }
+
+    #[test]
+    fn judged_fits_and_row_shape() {
+        let f = frozen();
+        let b = block(&plain_view(), &nums(40.0, 0, 200, 400, 400), &[], &[], &f);
+        assert_eq!(d43(&b)["judged"], true);
+        assert_eq!(d43(&b)["status"], "fits");
+        assert_eq!(b["status"], "fits");
+        assert_eq!(b["judged_rows"], 1);
+        assert_eq!(b["top_line"], "no judged row does not fit");
+        assert_eq!(d43(&b)["predicted"], 0.5);
+        let rows = b["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 10);
+        for r in rows {
+            assert_eq!(r.as_object().unwrap().len(), 7);
+            if r["name"] != "zone_D43" {
+                assert_eq!(r["judged"], false);
+                assert_eq!(r["status"], "not_judged");
+            }
+        }
+        assert_eq!(rows[8]["name"], "spacer");
+        assert_eq!(rows[8]["predicted"], 2);
+        assert!(rows[7]["predicted"].is_null() && rows[9]["predicted"].is_null());
+    }
+
+    #[test]
+    fn judged_does_not_fit() {
+        let f = frozen();
+        let b = block(&plain_view(), &nums(40.0, 0, 260, 400, 400), &[], &[], &f);
+        assert_eq!(d43(&b)["judged"], true);
+        assert_eq!(d43(&b)["status"], "does_not_fit");
+        assert_eq!(b["status"], "does_not_fit");
+        assert!(b["top_line"].as_str().unwrap().contains("D43"));
+        assert!((d43(&b)["measured"]["z"].as_f64().unwrap() - 6.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn non_plain_has_no_prediction() {
+        let f = frozen();
+        let mut v = plain_view();
+        v.cnv_group = Some("cn3");
+        let b = block(&v, &nums(40.0, 0, 200, 400, 400), &[], &[], &f);
+        for r in b["rows"].as_array().unwrap() {
+            assert!(r["predicted"].is_null(), "{r}");
+            assert!(r["reason"].as_str().unwrap().contains("K0: a tag does not fix the zone copies"));
+        }
+        assert_eq!(b["top_line"], "no row is judged");
+    }
+
+    #[test]
+    fn exon9_margin_matches_call_reg1_cn() {
+        use crate::depth_calling::copy_number_call::call_reg1_cn;
+        let mk = |n: usize| -> HashSet<String> { (0..n).map(|i| format!("r{i}")).collect() };
+        for (a, b) in [(60usize, 30usize), (58, 31)] {
+            let mut d6 = vec![HashSet::new(); 9];
+            let mut d7 = vec![HashSet::new(); 9];
+            d6[7] = mk(a);
+            d7[7] = mk(b);
+            d6[8] = mk(a);
+            d7[8] = mk(b);
+            let m = exon9_margin(&d6, &d7, Some(4));
+            let direct = call_reg1_cn(Some(4), a as f64, b as f64, 3.0);
+            let want = cn_prob_json(&direct[0], 0.88);
+            assert_eq!(m["per_site"][0]["call"], want);
+            assert_eq!(m["per_site"][1]["call"], want);
+            let avg = call_reg1_cn(Some(4), a as f64, b as f64, 3.0);
+            assert_eq!(m["average"]["call"], cn_prob_json(&avg[0], 0.70));
+        }
     }
 }
