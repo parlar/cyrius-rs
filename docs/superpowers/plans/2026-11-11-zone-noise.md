@@ -430,3 +430,15 @@ disagree, this section governs. Handback evidence: `/home/parlar_ai/zone-noise-r
 | H6 | The BAMs S3 and S4 read are the ones S2a checked | **Pinned.** `experiments/zone-noise/bam_pins.sha256` holds the sha256 of the 164 BAMs and their indexes (328 lines; file sha256 starts `b6a8c435c7d9da89`), written at handback from the files S2a read. Before S3 and before S4: `sha256sum -c --quiet experiments/zone-noise/bam_pins.sha256` in the worktree must print nothing; otherwise stop. |
 | H7 | The seal lives in one working copy (R9) | S4 runs once, in `/home/parlar_ai/dev/cyrius-rs-zone-noise`, with the documented command. After `started` nothing under `experiments/zone-noise` is reset, cleaned, stashed or checked out, and no other worktree or clone of the freeze runs `--arm test`. The committed ledger is the evidence. |
 | H8 | Control M1 could not see a dropped reverse-strand D6 set (found at handback by a deliberate break) | Fixed before S3 in `9ea041b`: case `mq20_d6` is on the reverse strand (still 4,448 cases); test `test_m1_strand_cover` checks that every site and locus has a lone read of each (base, strand) class. |
+
+### Amendment 1, clarified (2026-11-12, before S3, after an independent check of H1-H8)
+
+- **Scope.** "Unresolved at lock" names U2 and U3 as what the owner may lift before S3. This amendment goes further, and says so:
+  H2 decides U1 (left open there as a "should"); H3 turns on an option the code already had; H4 and H5 fix one reading of
+  existing text; H6 and H7 are process rules; H8 is a fix of a control. None changes an owner number, a threshold, a cut, the
+  split, the Q4 default or the Q2 cascade. The owner approved all of them before any sample was counted by allele.
+- **H2, the order of steps.** After an S3 stop that no bug in code explains, nothing is frozen until the owner has looked.
+  The owner then either ends the run with "no result", or adds the `freeze:` commit (R9 needs it) and runs S4 with
+  `--s3-stops-accepted "<owner's reason>"`; S5 keeps the labels the code gives. The rule of section 12 step 4 for a stop
+  that a bug in code explains is unchanged: it is answered once, and a second stop ends the run with "no result".
+- The U2 wording left in section 8 (R6, "report only") and in "Unresolved at lock" is superseded by H1.
