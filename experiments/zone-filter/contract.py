@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Whole-output contract of the zone filter (spec 2026-11-12-zone-filter-design.md, contracts 1-3).
 
-Usage: contract.py MODE BASE_BIN HEAD_BIN OUT_DIR [--jobs N]     MODE = noflag | table | filter
+Usage: contract.py MODE BASE_BIN HEAD_BIN OUT_DIR [--jobs N] [--madeup-dir DIR]     MODE = noflag | table | filter
+  OUT_DIR must not exist or must be empty. --jobs N: parallel runs (default 8); any other extra argument is refused.
+  --madeup-dir DIR (table only): instead of the 65 spent samples, write 3 made-up BAMs (with control windows) into the
+          fresh directory DIR and compare base vs head on those; contract 2 "on made-up BAMs".
   noflag  base vs head, no flag, all BAMs in the benchmark directory.
           Allowed: Tool_commit; head-only Flags.zone_filter (must be false).
   table   base vs head, both --evidence-table, the spent samples.  Same allowed differences.
@@ -25,6 +28,57 @@ FORBIDDEN_DIR = "/home/parlar_ai/cyrius-research"
 Q_SAMPLES = Path(__file__).resolve().parent.parent / "d43-pass" / "q_samples.tsv"
 EXTRA_SPENT = ["HG00423"]
 FIRE_ALLOWED = ("Filter", "Confidence", "Confidence_label")
+MADEUP_SAMPLES = ("MUZF1", "MUZF2", "MUZF3")  # made-up sample ids (not real samples), seeds 20261501-20261503
+MADEUP_SEEDS = (20261501, 20261502, 20261503)
+REPO = Path(__file__).resolve().parent.parent.parent
+REGION_BED = REPO / "cyrius-rs" / "data" / "CYP2D6_region_38.bed"
+SITE_FILE = REPO / "cyrius-rs" / "data" / "CYP2D6_SNP_38.txt"
+
+
+def require_fresh(out):
+    """Each mode writes into a fresh directory: refuse one that exists and is not empty."""
+    if os.path.exists(out) and (not os.path.isdir(out) or os.listdir(out)):
+        raise SystemExit("refusing: output directory %s exists and is not empty" % out)
+
+
+def make_madeup(dirname):
+    """Write the 3 made-up BAMs (q=0.75, control windows at depth 40) into the fresh directory; return their ids."""
+    require_fresh(dirname)
+    os.makedirs(dirname, exist_ok=True)
+    real = os.path.realpath(dirname)
+    if real.startswith(BENCH) or real.startswith(FORBIDDEN_DIR):
+        raise SystemExit("refusing: made-up BAMs must not be written under %s" % real)
+    sys.path.insert(0, str(REPO / "experiments" / "zone-noise" / "tests"))
+    import madeup_cohort as mc
+    layout = mc.locus_layout(SITE_FILE)
+    for sample, seed in zip(MADEUP_SAMPLES, MADEUP_SEEDS):
+        mc.write_locus_sample(dirname, sample + "_pgx_regions", layout=layout, seed=seed, q=0.75,
+                              control_bed=REGION_BED, control_depth=40, sm=sample)
+    return MADEUP_SAMPLES
+
+
+def parse_args(argv):
+    """(mode, base, head, out, jobs, madeup_dir); anything unknown is refused instead of being ignored."""
+    usage = "usage: contract.py noflag|table|filter BASE_BIN HEAD_BIN OUT_DIR [--jobs N] [--madeup-dir DIR]"
+    if len(argv) < 4 or argv[0] not in ("noflag", "table", "filter"):
+        raise SystemExit(usage)
+    mode, base, head, out = argv[:4]
+    jobs, madeup, rest = 8, None, list(argv[4:])
+    while rest:
+        opt = rest.pop(0)
+        if opt in ("--jobs", "--madeup-dir") and rest:
+            val = rest.pop(0)
+            if opt == "--jobs":
+                if not val.isdigit() or int(val) < 1:
+                    raise SystemExit("refusing: --jobs needs a positive integer, got %r" % val)
+                jobs = int(val)
+            else:
+                madeup = val
+        else:
+            raise SystemExit("refusing: unknown or incomplete argument %r. %s" % (opt, usage))
+    if madeup is not None and mode != "table":
+        raise SystemExit("refusing: --madeup-dir is only for table mode")
+    return mode, base, head, out, jobs, madeup
 
 
 def load_spent():
@@ -121,6 +175,8 @@ def compare_filter(s, ra, rb, ta, tb):
     if json.dumps(ca, sort_keys=True) != json.dumps(cb, sort_keys=True) or fa2 != fb2:
         diffs.append("%s: JSON differs outside the allowed keys" % s)
     if fired:
+        if b.get("Confidence") == a.get("Confidence"):
+            diffs.append("%s: rule fires but JSON Confidence is the same (%r)" % (s, b.get("Confidence")))
         if b.get("Filter") != LABEL:
             diffs.append("%s: rule fires but Filter = %r, not %s" % (s, b.get("Filter"), LABEL))
         ca_, cb_ = _tsv_cols(ta), _tsv_cols(tb)
@@ -137,24 +193,29 @@ def compare_filter(s, ra, rb, ta, tb):
                         diffs.append("%s: TSV column %d differs (%r vs %r)" % (s, j, u, v))
             if not any(len(x) > 2 and x[2] == LABEL for x in cb_[1:]):
                 diffs.append("%s: TSV Filter is not %s" % (s, LABEL))
+            if not any(len(x) > 3 and x[3] == b.get("Confidence") for x in cb_[1:]):
+                diffs.append("%s: TSV Confidence column is not the JSON Confidence %r" % (s, b.get("Confidence")))
     elif ta != tb:
         diffs.append("%s: TSV differs although the rule does not fire" % s)
     return diffs, fired
 
 
 def main():
-    if len(sys.argv) < 5 or sys.argv[1] not in ("noflag", "table", "filter"):
-        sys.exit("usage: contract.py noflag|table|filter BASE_BIN HEAD_BIN OUT_DIR [--jobs N]")
-    mode, base, head, out = sys.argv[1:5]
-    jobs = int(sys.argv[6]) if len(sys.argv) > 6 and sys.argv[5] == "--jobs" else 8
-    spent = load_spent()
-    bams = sorted(glob.glob(os.path.join(BENCH, "*_pgx_regions.bam")))
-    assert bams, "no BAMs found"
-    names = [os.path.basename(b)[: -len("_pgx_regions.bam")] for b in bams]
-    pairs = list(zip(names, bams))
-    if mode != "noflag":
-        pairs = [(n, b) for n, b in pairs if n in spent]
-        assert {n for n, _ in pairs} == spent, "spent samples missing: %s" % sorted(spent - {n for n, _ in pairs})
+    mode, base, head, out, jobs, madeup = parse_args(sys.argv[1:])
+    require_fresh(out)
+    if madeup is not None:
+        names = list(make_madeup(madeup))
+        spent = set(names)  # the scope guard allows exactly these made-up ids, which the script just created
+        pairs = [(n, os.path.join(madeup, n + "_pgx_regions.bam")) for n in names]
+    else:
+        spent = load_spent()
+        bams = sorted(glob.glob(os.path.join(BENCH, "*_pgx_regions.bam")))
+        assert bams, "no BAMs found"
+        names = [os.path.basename(b)[: -len("_pgx_regions.bam")] for b in bams]
+        pairs = list(zip(names, bams))
+        if mode != "noflag":
+            pairs = [(n, b) for n, b in pairs if n in spent]
+            assert {n for n, _ in pairs} == spent, "spent samples missing: %s" % sorted(spent - {n for n, _ in pairs})
     # side A / side B: (binary, extra flags)
     if mode == "noflag":
         sides = {"a": (base, []), "b": (head, [])}
@@ -189,7 +250,7 @@ def main():
             d = compare_base_head(n, ja, jb, ta, tb)
         diffs += d
 
-    print("mode: %s" % mode)
+    print("mode: %s%s" % (mode, " (made-up BAMs)" if madeup is not None else ""))
     print("BAMs considered: %d" % len(pairs))
     print("samples compared: %d" % compared)
     if mode == "filter":

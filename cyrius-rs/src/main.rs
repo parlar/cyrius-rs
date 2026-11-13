@@ -226,26 +226,24 @@ fn apply_zone_filter(call: &mut D6Call, evidence: &serde_json::Value, sample_id:
     true
 }
 
-/// Whether the Evidence block must be computed: either the display flag or the zone filter asks for it.
-fn wants_evidence(features: &FeatureFlags) -> bool {
-    features.evidence_table || features.zone_filter
-}
-
-/// Apply the zone filter when `--zone-filter` is on, then score the call. The order matters: the confidence
-/// score follows the Filter, so the rule runs first.
-fn filter_then_confidence(
+/// Everything after the Filter guards, in the one order the spec allows: compute the Evidence block (at most once,
+/// only when a flag asks for it) -> zone filter rule (only with --zone-filter) -> confidence score from the final
+/// Filter. `main` calls this exactly once; `compute_evidence` is how main injects `evidence_json`.
+fn finish_call(
     call: &mut D6Call,
-    evidence: Option<&serde_json::Value>,
     features: &FeatureFlags,
     sample_id: &str,
     star_combinations: &StarCombinations,
-) -> cyrius_rs::caller::confidence::ConfidenceScore {
+    compute_evidence: impl FnOnce(&D6Call) -> serde_json::Value,
+) -> (Option<serde_json::Value>, cyrius_rs::caller::confidence::ConfidenceScore) {
+    let evidence = (features.evidence_table || features.zone_filter).then(|| compute_evidence(call));
     if features.zone_filter {
-        if let Some(ev) = evidence {
+        if let Some(ev) = evidence.as_ref() {
             apply_zone_filter(call, ev, sample_id);
         }
     }
-    confidence_for(call, star_combinations)
+    let confidence = confidence_for(call, star_combinations);
+    (evidence, confidence)
 }
 
 /// The fields of a finished call that the evidence predicate reads. `genotype` is the
@@ -1403,18 +1401,11 @@ fn main() {
         cyp2d6_call.filter = guarded_filter;
     }
 
-    // Evidence block: computed once, from the final call, whenever either flag asks for it; the zone filter reads
-    // the same block that is printed (spec 2026-11-12-zone-filter-design.md).
-    let evidence = wants_evidence(&features).then(|| {
-        let sorted = cyp2d6_call.genotype.as_deref().map(phenotype::sort_diplotypes);
-        evidence_json(&cyp2d6_call, sorted.as_deref(), &bam_name, cli.reference.as_deref(),
-                      index_name.as_deref(), &call_parameters.snp_db)
+    // Evidence block -> zone filter -> confidence: one call (spec 2026-11-12-zone-filter-design.md).
+    let (evidence, confidence) = finish_call(&mut cyp2d6_call, &features, &sample_id, &call_parameters.star_combinations, |c| {
+        let sorted = c.genotype.as_deref().map(phenotype::sort_diplotypes);
+        evidence_json(c, sorted.as_deref(), &bam_name, cli.reference.as_deref(), index_name.as_deref(), &call_parameters.snp_db)
     });
-
-    // Zone filter (if on), then the confidence score, which follows the final Filter.
-    let confidence = filter_then_confidence(
-        &mut cyp2d6_call, evidence.as_ref(), &features, &sample_id, &call_parameters.star_combinations,
-    );
     let c = &confidence.components;
     log::info!(
         "confidence: {:.2} ({}) — depth={:.2} cn={:.2} match={:.2} completeness={:.2} specificity={:.2} snp={:.2}",
@@ -1764,36 +1755,76 @@ mod tests {
         serde_json::json!({"rows": [{"name": "zone_D43", "judged": true, "status": "does_not_fit", "measured": {}}]})
     }
 
-    #[test]
-    fn evidence_is_wanted_when_either_flag_is_on() {
-        let on = |args: &[&str]| wants_evidence(&feature_flags(&parse(args).unwrap()));
-        assert!(!on(&[]));
-        assert!(on(&["--evidence-table"]));
-        assert!(on(&["--zone-filter"]));
+    fn fits_evidence() -> serde_json::Value {
+        serde_json::json!({"rows": [{"name": "zone_D43", "judged": true, "status": "fits", "measured": {}}]})
+    }
+
+    /// Run finish_call with an injected block; returns (call, evidence, score, number of closure calls).
+    fn run_finish(args: &[&str], mut call: D6Call, block: serde_json::Value)
+        -> (D6Call, Option<serde_json::Value>, f64, usize)
+    {
+        let features = feature_flags(&parse(args).unwrap());
+        let sc = empty_star_combinations();
+        let mut calls = 0usize;
+        let (ev, conf) = finish_call(&mut call, &features, "S1", &sc, |_| { calls += 1; block });
+        (call, ev, conf.score, calls)
     }
 
     #[test]
-    fn filter_then_confidence_scores_the_filtered_call_only_with_the_flag() {
+    fn finish_call_no_flags_computes_nothing_and_changes_nothing() {
         let sc = empty_star_combinations();
-        let ev = misfit_evidence();
+        let (call, ev, score, n) = run_finish(&[], pass_call(), misfit_evidence());
+        assert_eq!(n, 0);
+        assert!(ev.is_none());
+        assert_eq!(call.filter.as_deref(), Some("PASS"));
+        assert_eq!(score, confidence_for(&pass_call(), &sc).score);
+    }
+
+    #[test]
+    fn finish_call_evidence_table_only_shows_the_block_and_keeps_pass() {
+        let sc = empty_star_combinations();
+        let (call, ev, score, n) = run_finish(&["--evidence-table"], pass_call(), misfit_evidence());
+        assert_eq!(n, 1);
+        assert_eq!(ev, Some(misfit_evidence()));
+        assert_eq!(call.filter.as_deref(), Some("PASS"));
+        assert_eq!(score, confidence_for(&pass_call(), &sc).score);
+    }
+
+    #[test]
+    fn finish_call_zone_filter_relabels_and_confidence_follows() {
+        let sc = empty_star_combinations();
         let pass_score = confidence_for(&pass_call(), &sc).score;
-        // flag on: the Filter changes and the returned score is the score of the changed call
-        let on = feature_flags(&parse(&["--zone-filter"]).unwrap());
-        let mut call = pass_call();
-        let score = filter_then_confidence(&mut call, Some(&ev), &on, "S1", &sc).score;
+        let (call, ev, score, n) = run_finish(&["--zone-filter"], pass_call(), misfit_evidence());
+        assert_eq!(n, 1);
         assert_eq!(call.filter.as_deref(), Some("Upstream_zone_misfit"));
-        assert_eq!(score, confidence_for(&call, &sc).score);
+        assert_eq!(ev, Some(misfit_evidence()));
         assert!(score < pass_score);
-        // flag off (display flag only): nothing changes, even though a misfit is in the block
-        let off = feature_flags(&parse(&["--evidence-table"]).unwrap());
-        let mut call = pass_call();
-        let score = filter_then_confidence(&mut call, Some(&ev), &off, "S1", &sc).score;
-        assert_eq!(call.filter.as_deref(), Some("PASS"));
-        assert_eq!(score, pass_score);
-        // flag on but no block: nothing changes
-        let mut call = pass_call();
-        assert_eq!(filter_then_confidence(&mut call, None, &on, "S1", &sc).score, pass_score);
-        assert_eq!(call.filter.as_deref(), Some("PASS"));
+        assert_eq!(score, confidence_for(&call, &sc).score);
+    }
+
+    #[test]
+    fn finish_call_zone_filter_leaves_fits_error_and_non_pass_alone() {
+        let sc = empty_star_combinations();
+        let pass_score = confidence_for(&pass_call(), &sc).score;
+        let (call, _, score, _) = run_finish(&["--zone-filter"], pass_call(), fits_evidence());
+        assert_eq!((call.filter.as_deref(), score), (Some("PASS"), pass_score));
+        let err = serde_json::json!({"status": "error", "error": "x"});
+        let (call, ev, score, _) = run_finish(&["--zone-filter"], pass_call(), err.clone());
+        assert_eq!((call.filter.as_deref(), score), (Some("PASS"), pass_score));
+        assert_eq!(ev, Some(err));
+        let mut fz = pass_call();
+        fz.filter = Some("Fuzzy_match".to_string());
+        let before = confidence_for(&fz, &sc).score;
+        let (call, _, score, _) = run_finish(&["--zone-filter"], fz, misfit_evidence());
+        assert_eq!((call.filter.as_deref(), score), (Some("Fuzzy_match"), before));
+    }
+
+    #[test]
+    fn finish_call_both_flags_compute_the_block_once() {
+        let (call, ev, _, n) = run_finish(&["--evidence-table", "--zone-filter"], pass_call(), misfit_evidence());
+        assert_eq!(n, 1);
+        assert!(ev.is_some());
+        assert_eq!(call.filter.as_deref(), Some("Upstream_zone_misfit"));
     }
 
     #[test]

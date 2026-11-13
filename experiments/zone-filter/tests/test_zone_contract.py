@@ -152,3 +152,105 @@ def test_run_applies_the_guard_before_executing(tmp_path):
 def test_spent_set_is_the_64_plus_hg00423():
     s = contract.load_spent()
     assert len(s) == 65 and "HG00423" in s and "NA12873" not in s
+
+
+# ---- gaps of the first review: each caught by a test of its own ----
+def test_gap_non_firing_pair_differing_only_in_tsv_bytes_is_caught():
+    a = rec(flags=F_A, evidence=ev(True, "fits"))
+    b = rec(flags=F_B, evidence=ev(True, "fits"))
+    d, fired = contract.compare_filter("S1", a, b, tsv(), tsv() + b"\n")
+    assert not fired and any("TSV differs" in x for x in d), d
+    # and in base/head
+    bb = rec("6a1400e", {"evidence_table": False})
+    hh = rec("zzz", {"evidence_table": False, "zone_filter": False})
+    d = contract.compare_base_head("S1", bb, hh, tsv(), tsv() + b"\n")
+    assert any("TSV differs" in x for x in d), d
+
+
+def test_gap_base_head_pair_differing_only_in_evidence_is_caught():
+    b = rec("6a1400e", {"evidence_table": True}, evidence=ev(True, "fits"))
+    h = rec("zzz", {"evidence_table": True, "zone_filter": False}, evidence=ev(True, "does_not_fit"))
+    d = contract.compare_base_head("S1", b, h, tsv(), tsv())
+    assert any("JSON differs" in x for x in d), d
+
+
+def test_gap_pair_differing_only_in_an_unrelated_flag_is_caught():
+    # filter mode: Flags.other differs, everything else equal
+    a = rec(flags={**F_A, "other": False}, evidence=ev(True, "fits"))
+    b = rec(flags={**F_B, "other": True}, evidence=ev(True, "fits"))
+    d, _ = contract.compare_filter("S1", a, b, tsv(), tsv())
+    assert any("JSON differs" in x for x in d), d
+    # base/head: Flags.other differs
+    bb = rec("6a1400e", {"evidence_table": False, "other": False})
+    hh = rec("zzz", {"evidence_table": False, "zone_filter": False, "other": True})
+    d = contract.compare_base_head("S1", bb, hh, tsv(), tsv())
+    assert any("JSON differs" in x for x in d), d
+
+
+def test_gap_fires_reads_the_zone_d43_row_not_any_row():
+    rows = [{"name": "zone_A", "judged": True, "status": "does_not_fit", "measured": {}},
+            {"name": "zone_D43", "judged": True, "status": "fits", "measured": {}}]
+    r = rec(evidence={"status": "ok", "rows": rows})["S1"]
+    assert contract.fires(r) is False
+    rows.reverse()
+    assert contract.fires(rec(evidence={"status": "ok", "rows": rows})["S1"]) is False
+
+
+# ---- new checks ----
+def test_firing_branch_needs_a_different_json_confidence_and_a_tsv_column_equal_to_it():
+    ea = ev(True, "does_not_fit")
+    a = rec(flags=F_A, evidence=ea)
+    ok = rec(filt=LABEL, conf="0.50", label="Low", flags=F_B, evidence=ea)
+    assert contract.compare_filter("S1", a, ok, tsv(), tsv(LABEL, "0.50")) == ([], True)
+    # JSON Confidence did not change although the Filter did
+    same = rec(filt=LABEL, conf="0.90", label="Low", flags=F_B, evidence=ea)
+    d, _ = contract.compare_filter("S1", a, same, tsv(), tsv(LABEL, "0.90"))
+    assert any("Confidence" in x and "same" in x for x in d), d
+    # TSV Confidence column differs from the JSON Confidence
+    d, _ = contract.compare_filter("S1", a, ok, tsv(), tsv(LABEL, "0.60"))
+    assert any("TSV Confidence" in x for x in d), d
+
+
+def test_each_mode_refuses_an_out_dir_that_exists_and_is_not_empty(tmp_path):
+    contract.require_fresh(str(tmp_path / "new"))  # does not exist: fine
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    contract.require_fresh(str(empty))  # exists, empty: fine
+    full = tmp_path / "full"
+    full.mkdir()
+    (full / "x").write_text("old")
+    with pytest.raises(SystemExit, match="not empty"):
+        contract.require_fresh(str(full))
+
+
+def test_parse_args_rejects_an_unknown_fifth_argument_and_bad_jobs():
+    base = ["table", "b", "h", "o"]
+    assert contract.parse_args(base)[4] == 8
+    assert contract.parse_args(base + ["--jobs", "3"])[4] == 3
+    for bad in (["--job", "3"], ["--jobs"], ["--jobs", "x"], ["--jobs", "0"], ["--jobs", "3", "extra"], ["junk"]):
+        with pytest.raises(SystemExit):
+            contract.parse_args(base + bad)
+    with pytest.raises(SystemExit):  # --madeup-dir only with table
+        contract.parse_args(["filter", "h", "h", "o", "--madeup-dir", "m"])
+    assert contract.parse_args(base + ["--madeup-dir", "m"])[5] == "m"
+
+
+# ---- contract 2, made-up half ----
+def test_madeup_dir_writes_three_bams_and_refuses_a_used_dir(tmp_path):
+    names = contract.make_madeup(str(tmp_path / "mu"))
+    assert names == contract.MADEUP_SAMPLES and len(names) == 3
+    for n in names:
+        assert (tmp_path / "mu" / (n + "_pgx_regions.bam")).is_file()
+        assert (tmp_path / "mu" / (n + "_pgx_regions.bam.bai")).is_file()
+    with pytest.raises(SystemExit, match="not empty"):
+        contract.make_madeup(str(tmp_path / "mu"))
+
+
+def test_made_up_names_pass_the_guard_but_other_unspent_names_do_not():
+    allowed = contract.load_spent() | set(contract.MADEUP_SAMPLES)
+    contract.scope_guard(["bin", "--evidence-table"], contract.MADEUP_SAMPLES[0], allowed)
+    with pytest.raises(SystemExit, match="refusing"):
+        contract.scope_guard(["bin", "--evidence-table"], "NA12873", allowed)
+    with pytest.raises(SystemExit, match="refusing"):
+        contract.scope_guard(["bin", "-i", "/home/parlar_ai/cyrius-research/x.bam", "--evidence-table"],
+                             contract.MADEUP_SAMPLES[0], allowed)

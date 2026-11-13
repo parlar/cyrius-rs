@@ -172,18 +172,138 @@ fn evidence_block_is_present_with_either_flag_and_absent_without() {
     assert!(none.get("Evidence").is_none(), "{none}");
 }
 
-/// Source-level pin (review I1): `main` must reach the Filter and the confidence score only through the seam
-/// `filter_then_confidence` (which applies the zone filter before scoring), gated by `wants_evidence`, and must not
-/// call `confidence_for` itself. It is a source-level pin because the firing path (a judged PASS misfit) cannot be
-/// reached end to end with made-up BAMs; the unit tests of `filter_then_confidence` cover the seam itself.
-#[test]
-fn main_goes_through_the_filter_then_confidence_seam() {
-    let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/main.rs")).unwrap();
+/// Remove `//` line comments and `/* */` block comments (nested) from Rust source. With `drop_strings`, the text of
+/// string literals (plain and raw) is emptied too, so a word inside a string cannot satisfy or break a check.
+/// Char literals are skipped so that `'"'` does not open a string; lifetimes are left alone.
+fn strip_rust(src: &str, drop_strings: bool) -> String {
+    let b: Vec<char> = src.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        let next = b.get(i + 1).copied();
+        if c == '/' && next == Some('/') {
+            while i < b.len() && b[i] != '\n' { i += 1; }
+        } else if c == '/' && next == Some('*') {
+            let mut depth = 1;
+            i += 2;
+            while i < b.len() && depth > 0 {
+                if b[i] == '/' && b.get(i + 1) == Some(&'*') { depth += 1; i += 2; }
+                else if b[i] == '*' && b.get(i + 1) == Some(&'/') { depth -= 1; i += 2; }
+                else { i += 1; }
+            }
+            out.push(' ');
+        } else if c == 'r' && matches!(next, Some('"') | Some('#')) && !out.ends_with(|ch: char| ch.is_alphanumeric() || ch == '_') {
+            // raw string r"..." / r#"..."#
+            let mut j = i + 1;
+            let mut hashes = 0;
+            while b.get(j) == Some(&'#') { hashes += 1; j += 1; }
+            if b.get(j) != Some(&'"') { out.push(c); i += 1; continue; }
+            let close: String = std::iter::once('"').chain(std::iter::repeat('#').take(hashes)).collect();
+            let rest: String = b[j + 1..].iter().collect();
+            let end = rest.find(&close).expect("unterminated raw string");
+            let body: String = rest[..end].to_string();
+            let consumed = body.chars().count() + close.chars().count();
+            if drop_strings { out.push_str("\"\""); } else { out.push_str(&format!("r\"{}\"", body)); }
+            i = j + 1 + consumed;
+        } else if c == '"' {
+            let mut j = i + 1;
+            let mut body = String::new();
+            while j < b.len() && b[j] != '"' {
+                if b[j] == '\\' { body.push(b[j]); j += 1; }
+                if j < b.len() { body.push(b[j]); j += 1; }
+            }
+            if drop_strings { out.push_str("\"\""); } else { out.push('"'); out.push_str(&body); out.push('"'); }
+            i = j + 1;
+        } else if c == '\'' {
+            // char literal 'x' or '\n' (skip it); otherwise a lifetime
+            if next == Some('\\') {
+                let mut j = i + 2;
+                while j < b.len() && b[j] != '\'' { j += 1; }
+                out.push_str("' '");
+                i = j + 1;
+            } else if b.get(i + 2) == Some(&'\'') {
+                out.push_str("' '");
+                i += 3;
+            } else {
+                out.push(c);
+                i += 1;
+            }
+        } else {
+            out.push(c);
+            i += 1;
+        }
+    }
+    out
+}
+
+fn main_body(src: &str) -> &str {
     let start = src.find("\nfn main()").expect("fn main not found") + 1;
     // `fn main` is a top-level fn: its body ends at the first closing brace in column 0.
     let end = start + src[start..].find("\n}\n").expect("end of fn main not found");
-    let body = &src[start..end];
-    assert!(body.contains("wants_evidence("), "main must call wants_evidence(");
-    assert!(body.contains("filter_then_confidence("), "main must call filter_then_confidence(");
-    assert!(!body.contains("confidence_for("), "main must not call confidence_for( directly");
+    &src[start..end]
+}
+
+/// The checks of the strict pin, on the text of `main.rs`. Returns the list of problems (empty when it holds).
+fn main_pin_problems(src: &str) -> Vec<String> {
+    let body = main_body(src);
+    let with_strings = strip_rust(body, false);
+    let bare = strip_rust(body, true);
+    let mut problems = Vec::new();
+    let n = bare.matches("finish_call(").count();
+    if n != 1 {
+        problems.push(format!("finish_call( appears {n} times in main, not once"));
+    }
+    for banned in ["confidence_for(", "compute_confidence(", "ConfidenceInput", "apply_zone_filter(", "zone_filter("] {
+        if bare.contains(banned) {
+            problems.push(format!("main must not contain {banned}"));
+        }
+    }
+    let e = with_strings.matches("insert(\"Evidence\"").count();
+    if e != 1 {
+        problems.push(format!("insert(\"Evidence\" appears {e} times in main, not once"));
+    }
+    problems
+}
+
+/// Source-level pin: `main` reaches evidence, the zone filter and the confidence score only through ONE call of
+/// `finish_call`. Comments and string literals are stripped first, so a comment cannot satisfy the pin. The firing
+/// path (a judged PASS misfit) cannot be reached end to end with made-up BAMs, and on real data a D43 change also
+/// moves the caller's own consensus; so `finish_call` itself is unit-tested in main.rs with injected evidence blocks,
+/// and this check only shows that `main` makes that one call and nothing else of the kind.
+#[test]
+fn main_makes_one_finish_call_and_nothing_else_of_the_kind() {
+    let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/main.rs")).unwrap();
+    let problems = main_pin_problems(&src);
+    assert!(problems.is_empty(), "{problems:?}");
+}
+
+/// The pin rejects the four ways it could be dodged (checked on text, so no edit of main.rs is needed).
+#[test]
+fn the_pin_rejects_a_direct_call_a_comment_a_copy_and_a_recompute() {
+    let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/main.rs")).unwrap();
+    assert!(main_pin_problems(&src).is_empty());
+    let call = "let (evidence, confidence) = finish_call(";
+    assert!(src.contains(call));
+    let line_end = src[src.find(call).unwrap()..].find("});\n").unwrap() + src.find(call).unwrap() + 4;
+    let whole_call = &src[src.find(call).unwrap()..line_end];
+    // (a) main calls confidence_for directly as well
+    let a = src.replacen(whole_call, &format!("{whole_call}\n    let _x = confidence_for(&cyp2d6_call, &sc);"), 1);
+    assert!(!main_pin_problems(&a).is_empty(), "(a) not caught");
+    // (b) the finish_call line commented out and an inline copy in its place
+    let b = src.replacen(whole_call, "/* finish_call( */\n    apply_zone_filter(&mut cyp2d6_call, &ev, &sample_id);\n    let confidence = confidence_for(&cyp2d6_call, &sc);", 1);
+    assert!(!main_pin_problems(&b).is_empty(), "(b) not caught");
+    // (c) a comment `// finish_call(` plus the old inline code
+    let c = src.replacen(whole_call, "// finish_call(\n    let confidence = filter_then_confidence_old(); apply_zone_filter(&mut cyp2d6_call, &ev, &sample_id);", 1);
+    assert!(!main_pin_problems(&c).is_empty(), "(c) not caught");
+    // (d) main recomputes the confidence after finish_call
+    let d = src.replacen(whole_call, &format!("{whole_call}\n    let confidence = compute_confidence(&inp);"), 1);
+    assert!(!main_pin_problems(&d).is_empty(), "(d) not caught");
+    // a second finish_call, a missing or second Evidence insert, and a word hidden in a string do not count
+    let two = src.replacen(whole_call, &format!("{whole_call}\n    {whole_call}"), 1);
+    assert!(!main_pin_problems(&two).is_empty());
+    let no_ev = src.replace("insert(\"Evidence\"", "insert(\"Evidenc\"");
+    assert!(!main_pin_problems(&no_ev).is_empty());
+    let in_string = src.replacen(whole_call, &format!("{whole_call}\n    let _s = \"confidence_for(\";"), 1);
+    assert!(main_pin_problems(&in_string).is_empty(), "a string literal is not a call");
 }
