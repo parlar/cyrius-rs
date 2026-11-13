@@ -254,3 +254,23 @@ def test_made_up_names_pass_the_guard_but_other_unspent_names_do_not():
     with pytest.raises(SystemExit, match="refusing"):
         contract.scope_guard(["bin", "-i", "/home/parlar_ai/cyrius-research/x.bam", "--evidence-table"],
                              contract.MADEUP_SAMPLES[0], allowed)
+
+
+def test_madeup_scope_is_checked_before_anything_is_created_and_by_path_component(tmp_path, monkeypatch):
+    # forbidden dirs: refused, and nothing is created there (checked on a fake BENCH/FORBIDDEN_DIR inside tmp_path)
+    bench, forb = tmp_path / "benchmark", tmp_path / "cyrius-research"
+    monkeypatch.setattr(contract, "BENCH", str(bench))
+    monkeypatch.setattr(contract, "FORBIDDEN_DIR", str(forb))
+    for d in (bench / "new", forb / "a" / "b", bench):
+        with pytest.raises(SystemExit, match="refusing"):
+            contract.make_madeup(str(d))
+        assert not d.exists(), d
+    # a symlink into a forbidden dir is refused too, and creates nothing
+    forb.mkdir()
+    (tmp_path / "link").symlink_to(forb)
+    with pytest.raises(SystemExit, match="refusing"):
+        contract.make_madeup(str(tmp_path / "link" / "sub"))
+    assert not (forb / "sub").exists()
+    # a sibling that only shares the prefix is allowed
+    names = contract.make_madeup(str(tmp_path / "benchmark2"))
+    assert len(names) == 3 and (tmp_path / "benchmark2").is_dir()

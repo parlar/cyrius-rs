@@ -43,11 +43,13 @@ def require_fresh(out):
 
 def make_madeup(dirname):
     """Write the 3 made-up BAMs (q=0.75, control windows at depth 40) into the fresh directory; return their ids."""
+    real = os.path.realpath(dirname)  # resolved before anything is created; symlinks followed
+    for forbidden in (BENCH, FORBIDDEN_DIR):
+        forbidden = os.path.realpath(forbidden)
+        if os.path.commonpath([real, forbidden]) == forbidden:  # path component, so benchmark2 is not benchmark
+            raise SystemExit("refusing: made-up BAMs must not be written under %s" % real)
     require_fresh(dirname)
     os.makedirs(dirname, exist_ok=True)
-    real = os.path.realpath(dirname)
-    if real.startswith(BENCH) or real.startswith(FORBIDDEN_DIR):
-        raise SystemExit("refusing: made-up BAMs must not be written under %s" % real)
     sys.path.insert(0, str(REPO / "experiments" / "zone-noise" / "tests"))
     import madeup_cohort as mc
     layout = mc.locus_layout(SITE_FILE)

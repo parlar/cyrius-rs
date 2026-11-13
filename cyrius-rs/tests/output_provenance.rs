@@ -175,6 +175,15 @@ fn evidence_block_is_present_with_either_flag_and_absent_without() {
 /// Remove `//` line comments and `/* */` block comments (nested) from Rust source. With `drop_strings`, the text of
 /// string literals (plain and raw) is emptied too, so a word inside a string cannot satisfy or break a check.
 /// Char literals are skipped so that `'"'` does not open a string; lifetimes are left alone.
+/// True when an `r` after `out` opens a raw string: it is not the tail of an identifier, except for the `b` of `br"`.
+fn raw_string_may_start(out: &str) -> bool {
+    let ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    match out.strip_suffix('b') {
+        Some(before) => !before.ends_with(ident),
+        None => !out.ends_with(ident),
+    }
+}
+
 fn strip_rust(src: &str, drop_strings: bool) -> String {
     let b: Vec<char> = src.chars().collect();
     let mut out = String::new();
@@ -193,7 +202,7 @@ fn strip_rust(src: &str, drop_strings: bool) -> String {
                 else { i += 1; }
             }
             out.push(' ');
-        } else if c == 'r' && matches!(next, Some('"') | Some('#')) && !out.ends_with(|ch: char| ch.is_alphanumeric() || ch == '_') {
+        } else if c == 'r' && matches!(next, Some('"') | Some('#')) && raw_string_may_start(&out) {
             // raw string r"..." / r#"..."#
             let mut j = i + 1;
             let mut hashes = 0;
@@ -218,7 +227,7 @@ fn strip_rust(src: &str, drop_strings: bool) -> String {
         } else if c == '\'' {
             // char literal 'x' or '\n' (skip it); otherwise a lifetime
             if next == Some('\\') {
-                let mut j = i + 2;
+                let mut j = i + 3; // past the escaped character, so '\'' is not cut short
                 while j < b.len() && b[j] != '\'' { j += 1; }
                 out.push_str("' '");
                 i = j + 1;
@@ -237,6 +246,9 @@ fn strip_rust(src: &str, drop_strings: bool) -> String {
     out
 }
 
+/// The last thing `main` is known to print; a body cut short by a column-0 `}` inside a raw string would lack it.
+const MAIN_END_MARKER: &str = "Biogeographic group";
+
 fn main_body(src: &str) -> &str {
     let start = src.find("\nfn main()").expect("fn main not found") + 1;
     // `fn main` is a top-level fn: its body ends at the first closing brace in column 0.
@@ -247,9 +259,14 @@ fn main_body(src: &str) -> &str {
 /// The checks of the strict pin, on the text of `main.rs`. Returns the list of problems (empty when it holds).
 fn main_pin_problems(src: &str) -> Vec<String> {
     let body = main_body(src);
+    let mut problems = Vec::new();
+    // The cut must be the whole of main: it has the call and the last thing main prints.
+    if !body.contains("finish_call(") || !body.contains(MAIN_END_MARKER) {
+        problems.push(format!("the cut body of main looks truncated (no finish_call( or no {MAIN_END_MARKER:?})"));
+        return problems; // the rest would run on a partial body
+    }
     let with_strings = strip_rust(body, false);
     let bare = strip_rust(body, true);
-    let mut problems = Vec::new();
     let n = bare.matches("finish_call(").count();
     if n != 1 {
         problems.push(format!("finish_call( appears {n} times in main, not once"));
@@ -306,4 +323,66 @@ fn the_pin_rejects_a_direct_call_a_comment_a_copy_and_a_recompute() {
     assert!(!main_pin_problems(&no_ev).is_empty());
     let in_string = src.replacen(whole_call, &format!("{whole_call}\n    let _s = \"confidence_for(\";"), 1);
     assert!(main_pin_problems(&in_string).is_empty(), "a string literal is not a call");
+}
+
+/// Number of `finish_call(` calls left after comments and string literals are stripped (what the pin counts).
+fn call_count(src: &str) -> usize {
+    strip_rust(src, true).matches("finish_call(").count()
+}
+
+#[test]
+fn strip_rust_ignores_comments() {
+    assert_eq!(call_count("// finish_call(\nlet x = 1;"), 0);
+    assert_eq!(call_count("/* finish_call( */ let x = 1;"), 0);
+    // nested block comment: the inner `*/` must not end the outer one
+    assert_eq!(call_count("/* a /* b */ finish_call( */ let x = 1;"), 0);
+    assert!(strip_rust("/* a /* b */ c */ let x = 1;", true).contains("let x = 1;"));
+    assert!(!strip_rust("/* a /* b */ c */ let x = 1;", true).contains('c'));
+    // code after a line comment is kept
+    assert_eq!(call_count("// note\nfinish_call(1);"), 1);
+}
+
+#[test]
+fn strip_rust_handles_strings() {
+    // `//` inside a string does not start a comment
+    assert_eq!(call_count("let s = \"//\"; finish_call(1);"), 1);
+    assert_eq!(call_count("let s = \"/*\"; finish_call(1); let t = \"*/\";"), 1);
+    // a raw string with quotes inside
+    assert_eq!(call_count("let s = r#\"he said \"finish_call(\" \"#;"), 0);
+    assert_eq!(call_count("let s = r#\"he said \"finish_call(\" \"#; finish_call(1);"), 1);
+    // byte raw strings
+    assert_eq!(call_count("let s = br\"finish_call(\"; finish_call(1);"), 1);
+    assert_eq!(call_count("let s = br#\"x \"finish_call(\" y\"#; finish_call(1);"), 1);
+    // an escaped quote does not end the string
+    assert_eq!(call_count("let s = \"a\\\"finish_call(\";"), 0);
+    assert_eq!(call_count("let s = \"a\\\"finish_call(\"; finish_call(1);"), 1);
+    // with drop_strings off the text of a string is kept
+    assert!(strip_rust("let s = \"abc\";", false).contains("abc"));
+    assert!(!strip_rust("let s = \"abc\";", true).contains("abc"));
+}
+
+#[test]
+fn strip_rust_handles_char_literals_and_lifetimes() {
+    assert_eq!(call_count("let c = '\"'; finish_call(1); let d = \"x\";"), 1);
+    assert_eq!(call_count("let c = '\\''; finish_call(1); let d = \"x\";"), 1);
+    assert_eq!(call_count("let c = '\\\\'; finish_call(1);"), 1);
+    assert_eq!(call_count("let c = '\\u{22}'; finish_call(1);"), 1);
+    assert_eq!(call_count("fn f<'a>(x: &'a str) { finish_call(1); }"), 1);
+}
+
+#[test]
+fn a_fake_main_whose_only_mention_is_a_comment_fails_the_pin() {
+    let src = "\nfn main() {\n    // finish_call(\n    insert(\"Evidence\", 1);\n    println!(\"Biogeographic group\");\n}\n";
+    assert_eq!(call_count(main_body(src)), 0);
+    let problems = main_pin_problems(src);
+    assert!(problems.iter().any(|p| p.contains("0 times")), "{problems:?}");
+}
+
+#[test]
+fn main_body_guard_catches_a_column_zero_brace_inside_a_raw_string() {
+    let good = "\nfn helper() {}\n\nfn main() {\n    let (e, c) = finish_call(1);\n    insert(\"Evidence\", e);\n    println!(\"Biogeographic group\");\n}\n";
+    assert!(main_pin_problems(good).is_empty(), "{:?}", main_pin_problems(good));
+    let cut = "\nfn helper() {}\n\nfn main() {\n    let t = r#\"\n}\n\"#;\n    let (e, c) = finish_call(1);\n    insert(\"Evidence\", e);\n    println!(\"Biogeographic group\");\n}\n";
+    let problems = main_pin_problems(cut);
+    assert!(problems.iter().any(|p| p.contains("truncated")), "{problems:?}");
 }

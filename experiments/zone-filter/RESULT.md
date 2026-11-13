@@ -1,8 +1,8 @@
 # Zone filter: whole-output contract
 
-Base: release build of master 6a1400e (throwaway worktree, removed after). Head: release build of branch
-`feat/zone-filter` at 11394af plus the working-tree changes of the commit that carries this file
-(`finish_call` refactor; the commit hash is `git log -1 -- experiments/zone-filter/RESULT.md`). All runs use
+Base: release build of master 6a1400e (throwaway worktree, removed after). Head: runs made on the tree that became
+785ddb3 (code identical to 695aad2; the amend changed only the commit trailer). Later commits on this branch change
+only tests and experiment scripts, not `cyrius-rs/src`. All runs use
 --strand-bias-all --fuzzy-match --changepoint-hybrid --het-check, 8 parallel jobs, fresh output directories.
 Scope: --evidence-table / --zone-filter ran only on the 65 spent samples (q_samples.tsv + HG00423) and on 3 made-up
 BAMs the script wrote itself; the guard in contract.py refuses anything else and is tested. Nothing under
@@ -43,7 +43,8 @@ exit 0
 ```
 
 Counts: noflag 117/117 compared, table 65/65, table (made-up) 3/3, filter 65/65; 0 differences in all four; the
-rule fired on 0 of 65 (the D43 test measured A = 0 on these samples).
+rule fired on 0 of 65. That A = 0 on these 65 is the result of the D43 PASS test (experiments/d43-pass/RESULT.md,
+d834321), not something these runs prove; here it only agrees with it.
 
 ## What each layer proves
 
@@ -54,11 +55,15 @@ rule fired on 0 of 65 (the D43 test measured A = 0 on these samples).
 - `main` is pinned to ONE `finish_call` call by a source check (`tests/output_provenance.rs`): the body of `fn main`
   is cut out, comments and string literals are stripped, and `finish_call(` must appear once, none of
   `confidence_for(`, `compute_confidence(`, `ConfidenceInput`, `apply_zone_filter(`, `zone_filter(` may appear, and
-  `insert("Evidence"` appears once. A comment cannot satisfy it.
+  `insert("Evidence"` appears once. `strip_rust` has its own tests (comments, nested block comments, `//` inside a
+string, raw and byte-raw strings, escaped quotes, char literals); each of line-comment, block-comment and string
+stripping, switched off, turns one of them red. So a comment or a string cannot satisfy the pin. The cut of `main`
+is checked to contain `finish_call(` and the last thing main prints; a column-0 `}` inside a raw string in main is
+caught by that check, not by the brace search.
 - The firing branch never fires on real data (0 of 65), and on made-up BAMs `main` gives no plain call; this is why
   the function is tested with injected blocks, and why the contract's firing branch is exercised only by made-up
   records in `tests/test_zone_contract.py`.
-- The whole-output contract shows that without a flag, and with `--evidence-table`, the head output equals the
+- On the runs above, the whole-output contract shows that without a flag, and with `--evidence-table`, the head output equals the
   base output (except Tool_commit and the head-only Flags.zone_filter = false), and that `--zone-filter` changes
   nothing else on the 65 spent samples.
 
