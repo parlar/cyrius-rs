@@ -72,7 +72,7 @@ fn run_on_empty_bam(tag: &str, flags: &[&str]) -> (serde_json::Value, String) {
 }
 
 /// Every `FeatureFlags` field, in declaration order.
-const FLAG_NAMES: [&str; 14] = [
+const FLAG_NAMES: [&str; 15] = [
     "strand_bias_all",
     "fuzzy_match",
     "phase_disambiguate",
@@ -87,6 +87,7 @@ const FLAG_NAMES: [&str; 14] = [
     "kmer_validation",
     "candidate_ranking",
     "evidence_table",
+    "zone_filter",
 ];
 
 fn flags_of(record: &serde_json::Value) -> Vec<(String, bool)> {
@@ -158,4 +159,230 @@ fn candidate_ranking_is_present_on_an_early_no_call_only_with_the_flag() {
     assert_eq!(on["Candidate_ranking"], serde_json::json!({"Status": "not_ranked", "Reason": "no_call"}), "{on}");
     let (off, _) = run_on_empty_bam("cr_off", &[]);
     assert!(off.get("Candidate_ranking").is_none(), "{off}");
+}
+
+#[test]
+fn evidence_block_is_present_with_either_flag_and_absent_without() {
+    // Made-up empty BAM. --zone-filter computes the block and prints it, like --evidence-table.
+    let (zf, _) = run_on_empty_bam("ev_zf", &["--zone-filter"]);
+    assert!(zf.get("Evidence").is_some(), "{zf}");
+    let (et, _) = run_on_empty_bam("ev_et", &["--evidence-table"]);
+    assert!(et.get("Evidence").is_some(), "{et}");
+    let (none, _) = run_on_empty_bam("ev_none", &[]);
+    assert!(none.get("Evidence").is_none(), "{none}");
+}
+
+/// Remove `//` line comments and `/* */` block comments (nested) from Rust source. With `drop_strings`, the text of
+/// string literals (plain and raw) is emptied too, so a word inside a string cannot satisfy or break a check.
+/// Char literals are skipped so that `'"'` does not open a string; lifetimes are left alone.
+/// True when an `r` after `out` opens a raw string: it is not the tail of an identifier, except for the `b` of `br"`.
+fn raw_string_may_start(out: &str) -> bool {
+    let ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    match out.strip_suffix('b') {
+        Some(before) => !before.ends_with(ident),
+        None => !out.ends_with(ident),
+    }
+}
+
+fn strip_rust(src: &str, drop_strings: bool) -> String {
+    let b: Vec<char> = src.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        let next = b.get(i + 1).copied();
+        if c == '/' && next == Some('/') {
+            while i < b.len() && b[i] != '\n' { i += 1; }
+        } else if c == '/' && next == Some('*') {
+            let mut depth = 1;
+            i += 2;
+            while i < b.len() && depth > 0 {
+                if b[i] == '/' && b.get(i + 1) == Some(&'*') { depth += 1; i += 2; }
+                else if b[i] == '*' && b.get(i + 1) == Some(&'/') { depth -= 1; i += 2; }
+                else { i += 1; }
+            }
+            out.push(' ');
+        } else if c == 'r' && matches!(next, Some('"') | Some('#')) && raw_string_may_start(&out) {
+            // raw string r"..." / r#"..."#
+            let mut j = i + 1;
+            let mut hashes = 0;
+            while b.get(j) == Some(&'#') { hashes += 1; j += 1; }
+            if b.get(j) != Some(&'"') { out.push(c); i += 1; continue; }
+            let close: String = std::iter::once('"').chain(std::iter::repeat('#').take(hashes)).collect();
+            let rest: String = b[j + 1..].iter().collect();
+            let end = rest.find(&close).expect("unterminated raw string");
+            let body: String = rest[..end].to_string();
+            let consumed = body.chars().count() + close.chars().count();
+            if drop_strings { out.push_str("\"\""); } else { out.push_str(&format!("r\"{}\"", body)); }
+            i = j + 1 + consumed;
+        } else if c == '"' {
+            let mut j = i + 1;
+            let mut body = String::new();
+            while j < b.len() && b[j] != '"' {
+                if b[j] == '\\' { body.push(b[j]); j += 1; }
+                if j < b.len() { body.push(b[j]); j += 1; }
+            }
+            if drop_strings { out.push_str("\"\""); } else { out.push('"'); out.push_str(&body); out.push('"'); }
+            i = j + 1;
+        } else if c == '\'' {
+            // char literal 'x' or '\n' (skip it); otherwise a lifetime
+            if next == Some('\\') {
+                let mut j = i + 3; // past the escaped character, so '\'' is not cut short
+                while j < b.len() && b[j] != '\'' { j += 1; }
+                out.push_str("' '");
+                i = j + 1;
+            } else if b.get(i + 2) == Some(&'\'') {
+                out.push_str("' '");
+                i += 3;
+            } else {
+                out.push(c);
+                i += 1;
+            }
+        } else {
+            out.push(c);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// The last thing `main` is known to print; a body cut short by a column-0 `}` inside a raw string would lack it.
+const MAIN_END_MARKER: &str = "Biogeographic group";
+
+fn main_body(src: &str) -> &str {
+    let start = src.find("\nfn main()").expect("fn main not found") + 1;
+    // `fn main` is a top-level fn: its body ends at the first closing brace in column 0.
+    let end = start + src[start..].find("\n}\n").expect("end of fn main not found");
+    &src[start..end]
+}
+
+/// The checks of the strict pin, on the text of `main.rs`. Returns the list of problems (empty when it holds).
+fn main_pin_problems(src: &str) -> Vec<String> {
+    let body = main_body(src);
+    let mut problems = Vec::new();
+    // The cut must be the whole of main: it has the call and the last thing main prints.
+    if !body.contains("finish_call(") || !body.contains(MAIN_END_MARKER) {
+        problems.push(format!("the cut body of main looks truncated (no finish_call( or no {MAIN_END_MARKER:?})"));
+        return problems; // the rest would run on a partial body
+    }
+    let with_strings = strip_rust(body, false);
+    let bare = strip_rust(body, true);
+    let n = bare.matches("finish_call(").count();
+    if n != 1 {
+        problems.push(format!("finish_call( appears {n} times in main, not once"));
+    }
+    for banned in ["confidence_for(", "compute_confidence(", "ConfidenceInput", "apply_zone_filter(", "zone_filter("] {
+        if bare.contains(banned) {
+            problems.push(format!("main must not contain {banned}"));
+        }
+    }
+    let e = with_strings.matches("insert(\"Evidence\"").count();
+    if e != 1 {
+        problems.push(format!("insert(\"Evidence\" appears {e} times in main, not once"));
+    }
+    problems
+}
+
+/// Source-level pin: `main` reaches evidence, the zone filter and the confidence score only through ONE call of
+/// `finish_call`. Comments and string literals are stripped first, so a comment cannot satisfy the pin. The firing
+/// path (a judged PASS misfit) cannot be reached end to end with made-up BAMs, and on real data a D43 change also
+/// moves the caller's own consensus; so `finish_call` itself is unit-tested in main.rs with injected evidence blocks,
+/// and this check only shows that `main` makes that one call and nothing else of the kind.
+#[test]
+fn main_makes_one_finish_call_and_nothing_else_of_the_kind() {
+    let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/main.rs")).unwrap();
+    let problems = main_pin_problems(&src);
+    assert!(problems.is_empty(), "{problems:?}");
+}
+
+/// The pin rejects the four ways it could be dodged (checked on text, so no edit of main.rs is needed).
+#[test]
+fn the_pin_rejects_a_direct_call_a_comment_a_copy_and_a_recompute() {
+    let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/main.rs")).unwrap();
+    assert!(main_pin_problems(&src).is_empty());
+    let call = "let (evidence, confidence) = finish_call(";
+    assert!(src.contains(call));
+    let line_end = src[src.find(call).unwrap()..].find("});\n").unwrap() + src.find(call).unwrap() + 4;
+    let whole_call = &src[src.find(call).unwrap()..line_end];
+    // (a) main calls confidence_for directly as well
+    let a = src.replacen(whole_call, &format!("{whole_call}\n    let _x = confidence_for(&cyp2d6_call, &sc);"), 1);
+    assert!(!main_pin_problems(&a).is_empty(), "(a) not caught");
+    // (b) the finish_call line commented out and an inline copy in its place
+    let b = src.replacen(whole_call, "/* finish_call( */\n    apply_zone_filter(&mut cyp2d6_call, &ev, &sample_id);\n    let confidence = confidence_for(&cyp2d6_call, &sc);", 1);
+    assert!(!main_pin_problems(&b).is_empty(), "(b) not caught");
+    // (c) a comment `// finish_call(` plus the old inline code
+    let c = src.replacen(whole_call, "// finish_call(\n    let confidence = filter_then_confidence_old(); apply_zone_filter(&mut cyp2d6_call, &ev, &sample_id);", 1);
+    assert!(!main_pin_problems(&c).is_empty(), "(c) not caught");
+    // (d) main recomputes the confidence after finish_call
+    let d = src.replacen(whole_call, &format!("{whole_call}\n    let confidence = compute_confidence(&inp);"), 1);
+    assert!(!main_pin_problems(&d).is_empty(), "(d) not caught");
+    // a second finish_call, a missing or second Evidence insert, and a word hidden in a string do not count
+    let two = src.replacen(whole_call, &format!("{whole_call}\n    {whole_call}"), 1);
+    assert!(!main_pin_problems(&two).is_empty());
+    let no_ev = src.replace("insert(\"Evidence\"", "insert(\"Evidenc\"");
+    assert!(!main_pin_problems(&no_ev).is_empty());
+    let in_string = src.replacen(whole_call, &format!("{whole_call}\n    let _s = \"confidence_for(\";"), 1);
+    assert!(main_pin_problems(&in_string).is_empty(), "a string literal is not a call");
+}
+
+/// Number of `finish_call(` calls left after comments and string literals are stripped (what the pin counts).
+fn call_count(src: &str) -> usize {
+    strip_rust(src, true).matches("finish_call(").count()
+}
+
+#[test]
+fn strip_rust_ignores_comments() {
+    assert_eq!(call_count("// finish_call(\nlet x = 1;"), 0);
+    assert_eq!(call_count("/* finish_call( */ let x = 1;"), 0);
+    // nested block comment: the inner `*/` must not end the outer one
+    assert_eq!(call_count("/* a /* b */ finish_call( */ let x = 1;"), 0);
+    assert!(strip_rust("/* a /* b */ c */ let x = 1;", true).contains("let x = 1;"));
+    assert!(!strip_rust("/* a /* b */ c */ let x = 1;", true).contains('c'));
+    // code after a line comment is kept
+    assert_eq!(call_count("// note\nfinish_call(1);"), 1);
+}
+
+#[test]
+fn strip_rust_handles_strings() {
+    // `//` inside a string does not start a comment
+    assert_eq!(call_count("let s = \"//\"; finish_call(1);"), 1);
+    assert_eq!(call_count("let s = \"/*\"; finish_call(1); let t = \"*/\";"), 1);
+    // a raw string with quotes inside
+    assert_eq!(call_count("let s = r#\"he said \"finish_call(\" \"#;"), 0);
+    assert_eq!(call_count("let s = r#\"he said \"finish_call(\" \"#; finish_call(1);"), 1);
+    // byte raw strings
+    assert_eq!(call_count("let s = br\"finish_call(\"; finish_call(1);"), 1);
+    assert_eq!(call_count("let s = br#\"x \"finish_call(\" y\"#; finish_call(1);"), 1);
+    // an escaped quote does not end the string
+    assert_eq!(call_count("let s = \"a\\\"finish_call(\";"), 0);
+    assert_eq!(call_count("let s = \"a\\\"finish_call(\"; finish_call(1);"), 1);
+    // with drop_strings off the text of a string is kept
+    assert!(strip_rust("let s = \"abc\";", false).contains("abc"));
+    assert!(!strip_rust("let s = \"abc\";", true).contains("abc"));
+}
+
+#[test]
+fn strip_rust_handles_char_literals_and_lifetimes() {
+    assert_eq!(call_count("let c = '\"'; finish_call(1); let d = \"x\";"), 1);
+    assert_eq!(call_count("let c = '\\''; finish_call(1); let d = \"x\";"), 1);
+    assert_eq!(call_count("let c = '\\\\'; finish_call(1);"), 1);
+    assert_eq!(call_count("let c = '\\u{22}'; finish_call(1);"), 1);
+    assert_eq!(call_count("fn f<'a>(x: &'a str) { finish_call(1); }"), 1);
+}
+
+#[test]
+fn a_fake_main_whose_only_mention_is_a_comment_fails_the_pin() {
+    let src = "\nfn main() {\n    // finish_call(\n    insert(\"Evidence\", 1);\n    println!(\"Biogeographic group\");\n}\n";
+    assert_eq!(call_count(main_body(src)), 0);
+    let problems = main_pin_problems(src);
+    assert!(problems.iter().any(|p| p.contains("0 times")), "{problems:?}");
+}
+
+#[test]
+fn main_body_guard_catches_a_column_zero_brace_inside_a_raw_string() {
+    let good = "\nfn helper() {}\n\nfn main() {\n    let (e, c) = finish_call(1);\n    insert(\"Evidence\", e);\n    println!(\"Biogeographic group\");\n}\n";
+    assert!(main_pin_problems(good).is_empty(), "{:?}", main_pin_problems(good));
+    let cut = "\nfn helper() {}\n\nfn main() {\n    let t = r#\"\n}\n\"#;\n    let (e, c) = finish_call(1);\n    insert(\"Evidence\", e);\n    println!(\"Biogeographic group\");\n}\n";
+    let problems = main_pin_problems(cut);
+    assert!(problems.iter().any(|p| p.contains("truncated")), "{problems:?}");
 }
