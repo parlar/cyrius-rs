@@ -71,13 +71,13 @@ pub fn site_specs(target: &str, homology: &str) -> Vec<(String, i64, SiteClass, 
 /// Per allele: the read sites it carries, whether it has the exon-9 conversion, and its
 /// count of each unmodelled token (in `UNMODELLED` order).
 #[derive(Debug, Clone, Default)]
-struct AlleleDef {
+pub(crate) struct AlleleDef {
     sites: Vec<usize>,
-    gc: bool,
+    pub(crate) gc: bool,
     unmodelled: [u32; 5],
 }
 
-fn allele_defs(dstar: &HashMap<String, String>, sites: &[ReadSite]) -> HashMap<String, AlleleDef> {
+pub(crate) fn allele_defs(dstar: &HashMap<String, String>, sites: &[ReadSite]) -> HashMap<String, AlleleDef> {
     let idx: HashMap<&str, usize> = sites.iter().enumerate().map(|(i, s)| (s.name.as_str(), i)).collect();
     dstar
         .iter()
@@ -100,13 +100,13 @@ fn allele_defs(dstar: &HashMap<String, String>, sites: &[ReadSite]) -> HashMap<S
         .collect()
 }
 
-fn copies_of<'d>(raw: &str, defs: &'d HashMap<String, AlleleDef>) -> Option<Vec<&'d AlleleDef>> {
+pub(crate) fn copies_of<'d>(raw: &str, defs: &'d HashMap<String, AlleleDef>) -> Option<Vec<&'d AlleleDef>> {
     raw.split('_').map(|a| defs.get(a)).collect()
 }
 
 /// Spec "Dosage translation": (k, n) at every read site for one profile. A copy with the
 /// exon-9 conversion does not count at pos <= EXON9_BOUNDARY; homology sites add 2 D7 copies.
-fn dosage_into(copies: &[&AlleleDef], sites: &[ReadSite], out: &mut [(u8, u8)]) {
+pub(crate) fn dosage_into(copies: &[&AlleleDef], sites: &[ReadSite], out: &mut [(u8, u8)]) {
     let m = copies.len() as u8;
     let g = copies.iter().filter(|c| c.gc).count() as u8;
     for (o, s) in out.iter_mut().zip(sites) {
