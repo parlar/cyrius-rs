@@ -373,6 +373,47 @@ mod tests {
         );
     }
 
+    /// Two rows of data/CYP2D6_target_variant_38.txt named a CYP2D7 position
+    /// that is not the homologous one:
+    ///   g.42129037G>T said 42142733. The rows next to it sit 13,695 bases
+    ///   from their CYP2D7 position, and CYP2D6_SNP_38.txt gives 42142732 for
+    ///   the same CYP2D6 position.
+    ///   g.42129880G>T said 42143600. The rows next to it sit 13,672 bases
+    ///   from their CYP2D7 position, which is 42143552; the 21 reference
+    ///   bases around 42143552 are the ones around 42129880.
+    /// The read counts of this table are taken at the CYP2D6 position only
+    /// (`get_supporting_reads_single_region` reads `dsnp1`), so no call
+    /// depended on the two values. Pin the corrected rows as parsed by
+    /// get_snp_position(), through the real embedded data.
+    #[test]
+    fn target_variant_rows_g42129037_and_g42129880_name_the_homologous_cyp2d7_position() {
+        let var_db = get_snp_position(crate::data::TARGET_VARIANT, "38", None);
+
+        for (d6_pos, d7_right, d7_wrong) in [
+            ("42129037", "42142732", "42142733"),
+            ("42129880", "42143552", "42143600"),
+        ] {
+            // The row index is part of every key; take it from the CYP2D6 side.
+            let prefix = format!("{d6_pos}_");
+            let rows: Vec<&str> = var_db
+                .dsnp1
+                .keys()
+                .filter_map(|k| k.strip_prefix(prefix.as_str()))
+                .collect();
+            assert_eq!(rows.len(), 1, "expected one row at CYP2D6 position {d6_pos}, got {rows:?}");
+            let idx = rows[0];
+
+            assert!(
+                var_db.dsnp2.contains_key(&format!("{d7_right}_{idx}")),
+                "row at {d6_pos} should name CYP2D7 position {d7_right}"
+            );
+            assert!(
+                !var_db.dsnp2.contains_key(&format!("{d7_wrong}_{idx}")),
+                "row at {d6_pos} still names the wrong CYP2D7 position {d7_wrong}"
+            );
+        }
+    }
+
     // ---- Review finding #63: missing-contig diagnostics ------------------
     // These four moved here verbatim from `main.rs`'s own `mod tests` (the bin
     // target, which `cargo test --lib` skips) so the lib suite covers them,
