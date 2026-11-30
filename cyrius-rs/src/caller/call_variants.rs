@@ -221,14 +221,12 @@ pub fn min_read_for(var: &str) -> f64 {
 
 /// Call CN for variant sites in non-homology regions.
 ///
-/// `alt_before` holds the alt counts before any strand test (`strand_bias_all` and the NOISY_VAR test below). A strand
-/// test that empties a site cannot say whether the alt reads are false or the true ones left for CYP2D7, so emptying
-/// is never read as "reference" when it decides the call: the site is called with both counts, and it is uncallable
-/// (`None`, not 0) when the two calls differ.
+/// The strand test at the NOISY_VAR sites cannot say whether the alt reads it empties are false or the true ones left
+/// for CYP2D7, so emptying is never read as "reference" when it decides the call: the site is called with the alt
+/// count as given and with it emptied, and it is uncallable (`None`, not 0) when the two calls differ.
 pub fn call_cn_var(
     cnvtag: &str,
     var_alt: &mut Vec<usize>,
-    alt_before: &[usize],
     var_ref: &[usize],
     alt_forward: &[usize],
     alt_reverse: &[usize],
@@ -242,7 +240,8 @@ pub fn call_cn_var(
     for (i, &forward) in alt_forward.iter().enumerate() {
         let reverse = alt_reverse[i];
         let total_ref = var_ref[i];
-        let mut total_var = var_alt[i];
+        let counted = var_alt[i];
+        let mut total_var = counted;
 
         if total_var > 0 && NOISY_VAR.contains(&var_list[i].as_str()) {
             let ntotal = (forward + reverse) as u64;
@@ -259,7 +258,7 @@ pub fn call_cn_var(
             call_reg1_cn(Some(total_cn[i]), alt as f64, total_ref as f64, min_read_for(&var_list[i]))[0].into()
         };
         cn_prob.push(call_with(total_var));
-        cn_prob_before.push(call_with(alt_before[i]));
+        cn_prob_before.push(call_with(counted));
     }
 
     let after = process_raw_call_denovo(&cn_prob, 0.8, 0.65, Some(&total_cn), true);
@@ -700,7 +699,7 @@ mod tests {
         if sba {
             after[i] = 0;
         }
-        call_cn_var("cn2", &mut after, &before, &refs, &f, &r, &names, &db)[i]
+        call_cn_var("cn2", &mut after, &refs, &f, &r, &names, &db)[i]
     }
 
     #[test]
@@ -727,10 +726,10 @@ mod tests {
     }
 
     #[test]
-    fn site_emptied_by_strand_bias_all_is_unknown_when_the_call_changes() {
-        // alt on one strand only, over the read minimum of 4
-        assert_eq!(call_at("g.42129754G>A", 0, 12, 15, true), None);
-        // under the read minimum the call is 0 with or without the wipe
+    fn site_emptied_by_strand_bias_all_stays_reference() {
+        // HG005 at g.42127634C>A: all alt reads on one strand; that filter's emptying is not second-guessed
+        assert_eq!(call_at("g.42127634C>A", 0, 12, 50, true), Some(0));
+        assert_eq!(call_at("g.42127634C>A", 0, 12, 50, false), Some(1));
         assert_eq!(call_at("g.42129754G>A", 0, 3, 30, true), Some(0));
         // not emptied: as before
         assert_eq!(call_at("g.42129754G>A", 10, 10, 20, false), Some(1));
