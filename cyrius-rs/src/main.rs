@@ -876,6 +876,7 @@ fn d6_star_caller(
     let cn_call_var = call_cn_var(
         &cnvtag_str,
         &mut var_alt,
+        &var_alt_original,
         &var_ref,
         &var_alt_forward,
         &var_alt_reverse,

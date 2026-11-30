@@ -432,7 +432,7 @@ pub fn sites_and_provenance(
         } else if c.total_cn_sites.get(i).is_none() {
             Some("unexplained")
         } else if mask.is_some() {
-            if replay_of(i) == Some("unexplained") { Some("unexplained") } else { mask }
+            if decision.is_some() && replay_of(i) == Some("unexplained") { Some("unexplained") } else { mask }
         } else {
             replay_of(i)
         };
@@ -658,6 +658,28 @@ mod tests_provenance {
         };
         let (_, prov) = sites_and_provenance(&c, &before, &after, "star68");
         assert_eq!(prov.iter().find(|p| p.site == "g.42130692G>A").map(|p| p.mechanism), Some("star68_step"));
+    }
+
+    #[test]
+    fn emptied_site_with_no_call_keeps_the_mask_as_its_mechanism() {
+        let var_list = s(&["g.42127473C>T", "g.42126578C>T"]);
+        let calls = SiteCalls {
+            var_list: &var_list,
+            alt_original: &[10],
+            alt_after_sba: &[10],
+            alt_final: &[0],
+            ref_: &[12],
+            homo_alt: &[0],
+            homo_ref: &[30],
+            total_cn_sites: &[2],
+            total_cn: 4,
+            decisions: &[None],
+            homo_decisions: &[Some(0)],
+            min_read: crate::caller::call_variants::min_read_for,
+        };
+        let (sites, prov) = sites_and_provenance(&calls, &[], &[], "cn2");
+        assert_eq!(prov.iter().find(|p| p.site == "g.42127473C>T").map(|p| p.mechanism), Some("noisy_var_strand_filter"));
+        assert_eq!(sites.iter().find(|x| x.name == "g.42127473C>T").unwrap().mask, Some("noisy_var_strand_filter"));
     }
 
     #[test]
