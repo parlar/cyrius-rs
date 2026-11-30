@@ -26,3 +26,16 @@ strand only). The design page stands as written; this page corrects it.
 
 The noisy-site part does what it is for, on these 9 calls. The `strand_bias_all` part costs one right PASS of 115 and is
 not shown to prevent anything. The plan says: nothing is tuned; the owner decides.
+
+# Plan 2 (`docs/superpowers/plans/2026-11-30-strand-wiped-unknown-2.md`, locked 7ff0e47), build 3c07860
+
+| Check | Prediction | Outcome |
+|---|---|---|
+| T | unit tests, suite, clippy 20, mutation red | holds: 287 + 24 + 13 + 1 + 1 pass, clippy 20, the rule line taken out makes the noisy test fail |
+| P1 | 0 differences | holds: 0 of 3,565 JSON fields and 0 of 115 TSV rows; a broken copy goes red (`p1b.txt`) |
+| P2 | no wrong PASS, each names its site | holds on 9 changed calls (`p2b.txt`): 7 wrong PASS gone, `*53` on two backgrounds right with PASS and its site listed |
+| P4 | 0 changes at the oracle | holds (10 oracle calls) |
+| P3 | wrong PASS 0 | running; its own commit |
+
+Plan 2 says "11 mapped files" for P2. There are 10: the nine changed calls and `*131` at 150 bases (right before, right now).
+P1, P2 and P4 were seen under plan 1; only P3 is a fresh test.
