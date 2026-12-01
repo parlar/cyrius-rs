@@ -1,0 +1,28 @@
+looked at 2050 files; planned 2050; missing 0; extra 0
+base: builds {'8e0e9cf': 2050}
+new: builds {'3c07860': 2050}
+files with fewer than 99% properly paired reads: 0
+run record (f51154b): {('no call', 'None'): 2, ('right among several', 'More_than_one_possible_genotype'): 50, ('right', 'Fuzzy_match'): 5, ('right', 'PASS'): 1986, ('wrong', 'PASS'): 7}
+base: {('no call', 'None'): 2, ('right among several', 'More_than_one_possible_genotype'): 50, ('right', 'Fuzzy_match'): 5, ('right', 'PASS'): 1986, ('wrong', 'PASS'): 7}
+new: {('right among several', 'More_than_one_possible_genotype'): 57, ('right', 'PASS'): 1993}
+(a) wrong PASS: base 7, new 0 -> HOLDS
+(b) call differs base vs new: 14 of 2050
+   HG00133_100_s121 | truth *121/*1 | base: *1/*121 Fuzzy_match (right) | new: *1/*121 PASS (right) | uncallable base [] new ['g.42129042T>C']
+   HG00133_100_s131 | truth *131/*1 | base: *1/*1 PASS (wrong) | new: *1/*131;*1/*1;*131/*131 More_than_one_possible_genotype (right among several) | uncallable base [] new ['g.42128325A>G']
+   HG00133_100_s53 | truth *53/*1 | base: None None (no call) | new: *1/*53 PASS (right) | uncallable base [] new ['g.42129180A>T']
+   HG01928_100_s121 | truth *121/*1 | base: *1/*121 Fuzzy_match (right) | new: *1/*121 PASS (right) | uncallable base [] new ['g.42129042T>C']
+   HG01928_100_s131 | truth *131/*1 | base: *1/*1 PASS (wrong) | new: *1/*131;*1/*1;*131/*131 More_than_one_possible_genotype (right among several) | uncallable base [] new ['g.42128325A>G']
+   HG02273_100_s121 | truth *121/*1 | base: *1/*121 Fuzzy_match (right) | new: *1/*121 PASS (right) | uncallable base [] new ['g.42129042T>C']
+   HG02273_100_s131 | truth *131/*1 | base: *1/*1 PASS (wrong) | new: *1/*131;*1/*1;*131/*131 More_than_one_possible_genotype (right among several) | uncallable base [] new ['g.42128325A>G']
+   HG04115_100_s121 | truth *121/*1 | base: *1/*121 Fuzzy_match (right) | new: *1/*121 PASS (right) | uncallable base [] new ['g.42129042T>C']
+   HG04115_100_s131 | truth *131/*1 | base: *1/*1 PASS (wrong) | new: *1/*131;*1/*1;*131/*131 More_than_one_possible_genotype (right among several) | uncallable base [] new ['g.42128325A>G']
+   NA18943_100_s121 | truth *121/*1 | base: *1/*121 Fuzzy_match (right) | new: *1/*121 PASS (right) | uncallable base [] new ['g.42129042T>C']
+   NA18943_100_s131 | truth *131/*1 | base: *1/*1 PASS (wrong) | new: *1/*131;*1/*1;*131/*131 More_than_one_possible_genotype (right among several) | uncallable base [] new ['g.42128325A>G']
+   NA18943_100_s53 | truth *53/*1 | base: None None (no call) | new: *1/*53 PASS (right) | uncallable base [] new ['g.42129174C>A']
+   NA18943_150_s136 | truth *136/*1 | base: *1/*2 PASS (wrong) | new: *1/*136;*136/*170;*1/*2;*2/*170;*34/*39 More_than_one_possible_genotype (right among several) | uncallable base [] new ['g.42126877G>A']
+   NA18943_150_s170 | truth *170/*1 | base: *1/*1 PASS (wrong) | new: *170/*170;*1/*170;*1/*1 More_than_one_possible_genotype (right among several) | uncallable base [] new ['g.42126877G>A']
+(c) right PASS: base 1986, new 1993; lost 0; gained 7
+(d) base vs run record (f51154b): 0 of 2050 differ
+only Uncallable_target_sites differs, same call: 0 of 2050
+broken copy, one Filter changed: seen
+broken copy, one right PASS made wrong: seen

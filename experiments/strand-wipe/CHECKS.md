@@ -35,7 +35,7 @@ not shown to prevent anything. The plan says: nothing is tuned; the owner decide
 | P1 | 0 differences | holds: 0 of 3,565 JSON fields and 0 of 115 TSV rows; a broken copy goes red (`p1b.txt`) |
 | P2 | no wrong PASS, each names its site | holds on 9 changed calls (`p2b.txt`): 7 wrong PASS gone, `*53` on two backgrounds right with PASS and its site listed |
 | P4 | 0 changes at the oracle | holds (10 oracle calls) |
-| P3 | wrong PASS 0 | running; its own commit |
+| P3 | wrong PASS 0 | holds: 2,050 of 2,050 files, wrong PASS base 7, new 0; both broken copies seen (`p3.txt`) |
 
 Plan 2 says "11 mapped files" for P2. There are 10: the nine changed calls and `*131` at 150 bases (right before, right now).
 P1, P2 and P4 were seen under plan 1; only P3 is a fresh test.
