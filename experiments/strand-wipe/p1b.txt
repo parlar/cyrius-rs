@@ -1,0 +1,4 @@
+P1 JSON: looked at 115 samples, 3565 fields; 0 differences
+P1 TSV: looked at 115 rows; 0 differences
+broken on purpose (one Filter changed in one sample): goes red
+Uncallable_target_sites, base not empty: 1 new not empty: 1

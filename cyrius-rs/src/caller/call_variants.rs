@@ -220,6 +220,10 @@ pub fn min_read_for(var: &str) -> f64 {
 }
 
 /// Call CN for variant sites in non-homology regions.
+///
+/// The strand test at the NOISY_VAR sites cannot say whether the alt reads it empties are false or the true ones left
+/// for CYP2D7, so emptying is never read as "reference" when it decides the call: the site is called with the alt
+/// count as given and with it emptied, and it is uncallable (`None`, not 0) when the two calls differ.
 pub fn call_cn_var(
     cnvtag: &str,
     var_alt: &mut Vec<usize>,
@@ -231,11 +235,13 @@ pub fn call_cn_var(
 ) -> Vec<Option<u32>> {
     let total_cn = get_total_cn_per_site(cnvtag, var_db, var_list).unwrap();
     let mut cn_prob: Vec<CnProbResult> = Vec::new();
+    let mut cn_prob_before: Vec<CnProbResult> = Vec::new();
 
     for (i, &forward) in alt_forward.iter().enumerate() {
         let reverse = alt_reverse[i];
         let total_ref = var_ref[i];
-        let mut total_var = var_alt[i];
+        let counted = var_alt[i];
+        let mut total_var = counted;
 
         if total_var > 0 && NOISY_VAR.contains(&var_list[i].as_str()) {
             let ntotal = (forward + reverse) as u64;
@@ -248,13 +254,16 @@ pub fn call_cn_var(
             }
         }
 
-        cn_prob.push(
-            call_reg1_cn(Some(total_cn[i]), total_var as f64, total_ref as f64, min_read_for(&var_list[i]))[0]
-                .into(),
-        );
+        let call_with = |alt: usize| -> CnProbResult {
+            call_reg1_cn(Some(total_cn[i]), alt as f64, total_ref as f64, min_read_for(&var_list[i]))[0].into()
+        };
+        cn_prob.push(call_with(total_var));
+        cn_prob_before.push(call_with(counted));
     }
 
-    process_raw_call_denovo(&cn_prob, 0.8, 0.65, Some(&total_cn), true)
+    let after = process_raw_call_denovo(&cn_prob, 0.8, 0.65, Some(&total_cn), true);
+    let before = process_raw_call_denovo(&cn_prob_before, 0.8, 0.65, Some(&total_cn), true);
+    after.into_iter().zip(before).map(|(a, b)| if a == b { a } else { None }).collect()
 }
 
 /// Define read filters for sequence search.
@@ -670,6 +679,61 @@ mod tests {
     }
 
     use super::*;
+
+    // ---- a site the strand tests empty is unknown when that changes the call ----
+    /// The call of one site at CN 2 ("cn2"), all other sites without alt reads. `sba` is true when
+    /// `strand_bias_all` already set this site's alt to 0.
+    fn call_at(name: &str, fwd: usize, rev: usize, ref_: usize, sba: bool) -> Option<u32> {
+        use crate::depth_calling::utilities::{get_snp_position, get_var_names};
+        let db = get_snp_position(crate::data::TARGET_VARIANT, "38", None);
+        let names = get_var_names(crate::data::TARGET_VARIANT);
+        let n = db.dsnp1.len();
+        let i = names.iter().position(|x| x == name).expect("a target variant");
+        let (mut before, mut f, mut r) = (vec![0usize; n], vec![0usize; n], vec![0usize; n]);
+        let mut refs = vec![40usize; n];
+        before[i] = fwd + rev;
+        f[i] = fwd;
+        r[i] = rev;
+        refs[i] = ref_;
+        let mut after = before.clone();
+        if sba {
+            after[i] = 0;
+        }
+        call_cn_var("cn2", &mut after, &refs, &f, &r, &names, &db)[i]
+    }
+
+    #[test]
+    fn noisy_site_emptied_by_the_strand_test_is_unknown_when_the_call_changes() {
+        // the counts of *131 at 100 bases (simulated): 75 forward, 139 reverse, 384 reference
+        assert_eq!(call_at("g.42128325A>G", 75, 139, 384, false), None);
+        // *136 and *170 at 150 bases, and the emptied site of *53
+        assert_eq!(call_at("g.42126877G>A", 237, 304, 512, false), None);
+        assert_eq!(call_at("g.42129180A>T", 200, 144, 395, false), None);
+    }
+
+    #[test]
+    fn noisy_site_emptied_by_the_strand_test_stays_reference_when_the_call_is_the_same() {
+        // the benchmark's wiped sites have 1 or 2 alt reads: no call is changed by the wipe
+        assert_eq!(call_at("g.42129042T>C", 1, 0, 41, false), Some(0));
+        assert_eq!(call_at("g.42129174C>A", 2, 0, 69, false), Some(0));
+    }
+
+    #[test]
+    fn noisy_site_the_strand_test_keeps_is_called_as_before() {
+        // the true places of *131: 192 forward, 185 reverse, 384 reference
+        assert_eq!(call_at("g.42128325A>G", 192, 185, 384, false), Some(1));
+        assert_eq!(call_at("g.42128325A>G", 0, 0, 384, false), Some(0));
+    }
+
+    #[test]
+    fn site_emptied_by_strand_bias_all_stays_reference() {
+        // HG005 at g.42127634C>A: all alt reads on one strand; that filter's emptying is not second-guessed
+        assert_eq!(call_at("g.42127634C>A", 0, 12, 50, true), Some(0));
+        assert_eq!(call_at("g.42127634C>A", 0, 12, 50, false), Some(1));
+        assert_eq!(call_at("g.42129754G>A", 0, 3, 30, true), Some(0));
+        // not emptied: as before
+        assert_eq!(call_at("g.42129754G>A", 10, 10, 20, false), Some(1));
+    }
 
     // Finding #24: a zero-depth exon9 site was pushed into d6_values as 0.0,
     // which trivially satisfies the `min_d6 < 1.2` guard for the CN-1 case.

@@ -1,0 +1,24 @@
+P1 JSON: looked at 115 samples, 3565 fields; 19 DIFFERENCES
+P1 TSV: looked at 115 rows; 12 DIFFERENCES
+   ('HG005', 'Call_info', 'unique_match', 'more_than_one_match')
+   ('HG005', 'Clinical_equivalence', 'n/a', 'unknown_effect')
+   ('HG005', 'Confidence', '0.96', '0.80')
+   ('HG005', 'Confidence_label', 'HIGH', 'MEDIUM')
+   ('HG005', 'Filter', 'PASS', 'More_than_one_possible_genotype')
+   ('HG005', 'Genotype', '*36+*10/*49', '*36+*10/*49;*177_*36_*49')
+   ('HG005', 'Long_read_recommended', False, True)
+   ('HG005', 'Phasing_ambiguous', False, True)
+   ('HG005', 'Raw_star_allele', ['*10.002_*36_*49'], ['*10.002_*36_*49', '*177_*36_*49'])
+   ('HG005', 'Resolver_posterior', None, 0.9999743436259134)
+   ('HG005', 'Uncallable_target_sites', [], ['g.42127634C>A'])
+   ('NA18565', 'Call_info', 'unique_match', 'more_than_one_match')
+   ('NA18565', 'Clinical_equivalence', 'same_effect', 'unknown_effect')
+   ('NA18565', 'Confidence', '0.87', '0.79')
+   ('NA18565', 'Confidence_label', 'HIGH', 'MEDIUM')
+   ('NA18565', 'Genotype', '*10/*36x2;*36/*36+*10', '*10/*36x2;*36/*36+*10;*36x2/*177')
+   ('NA18565', 'Long_read_recommended', False, True)
+   ('NA18565', 'Raw_star_allele', ['*10.002_*36_*36'], ['*10.002_*36_*36', '*177_*36_*36'])
+   ('NA18565', 'Uncallable_target_sites', [], ['g.42127634C>A'])
+   ('HG005', 'Activity score', '0.75', '0.75;n/a')
+broken on purpose (one Filter changed in one sample): goes red
+Uncallable_target_sites, base not empty: 1 new not empty: 3
