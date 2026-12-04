@@ -160,6 +160,20 @@ pub struct RawStarCall {
     pub star_call: Vec<String>,
 }
 
+/// How the retry that adds one copy repaired a call (`Repair`). The retry
+/// is the only repair this note covers.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RepairNote {
+    /// The variant whose added copy gave the returned result.
+    pub variant: String,
+    /// How often `variant` was seen (N minus 2), and that number plus one.
+    pub count_from: usize,
+    pub count_to: usize,
+    /// Later variants whose added copy gave the same call. They were not
+    /// applied.
+    pub alternatives: Vec<String>,
+}
+
 /// Final star allele call result
 #[derive(Debug, Clone)]
 pub struct StarCall {
@@ -177,6 +191,8 @@ pub struct StarCall {
     /// Computed from the masked result, before retry, fuzzy and cn2 phase rules.
     /// Never true together with `unknown_sites_unmatched`.
     pub unknown_sites_ambiguous: bool,
+    /// Set only when the retry that adds one copy gave the call.
+    pub repair: Option<RepairNote>,
 }
 
 /// Compact, serializable summary of k-mer validation for the output.
@@ -286,6 +302,8 @@ pub struct D6Call {
     /// Why there is no Genotype (`No_call`). Written only when the Genotype
     /// is null.
     pub no_call_reason: Option<NoCallReason>,
+    /// Set when the retry that adds one copy gave the call (`Repair`).
+    pub repair: Option<RepairNote>,
 }
 
 impl D6Call {
@@ -323,6 +341,7 @@ impl D6Call {
             cn_evidence: None,
             high_cn_low_confidence: false,
             no_call_reason: Some(reason),
+            repair: None,
         }
     }
 }

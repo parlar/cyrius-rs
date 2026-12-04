@@ -151,6 +151,8 @@ const RECORD: &[(&str, &str)] = &[
     )),
     // By hand (item 1 of the design page): a record with a Genotype has no no-call reason.
     ("No_call", r#"null"#),
+    // By hand (item 3 of the design page): an exact match is not a repaired call.
+    ("Repair", r#"null"#),
     // Pinned from the first run of the work branch with item 6, part 1 (not from ecbba88, which has no such key).
     ("CN_evidence", concat!(
         r#"{"total":{"raw_value":4.062,"scaled_value":2.031064260825496,"value_shift":0.985,"#,

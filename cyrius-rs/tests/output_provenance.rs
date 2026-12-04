@@ -92,7 +92,7 @@ fn an_empty_bam_says_why_there_is_no_call() {
     assert!(record["Filter"].is_null());
     let keys: Vec<&str> = record.as_object().unwrap().keys().map(String::as_str).collect();
     assert_eq!(&keys[..OLD_KEYS.len()], OLD_KEYS, "the 33 old keys first, in order");
-    assert_eq!(&keys[OLD_KEYS.len()..], ["No_call", "CN_evidence"], "the new keys after them");
+    assert_eq!(&keys[OLD_KEYS.len()..], ["No_call", "Repair", "CN_evidence"], "the new keys after them");
     assert_eq!(
         record["No_call"],
         serde_json::json!({
@@ -101,6 +101,7 @@ fn an_empty_bam_says_why_there_is_no_call() {
         })
     );
     assert!(record["CN_evidence"].is_null());
+    assert!(record["Repair"].is_null());
     assert_eq!(
         tsv,
         "Sample\tGenotype\tFilter\tConfidence\tActivity score\tPredicted phenotype\tPhasing_ambiguous\tLong_read_recommended\n\

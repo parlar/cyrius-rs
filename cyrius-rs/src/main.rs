@@ -465,12 +465,29 @@ fn settle_no_call(call: &mut D6Call, missing_contig: Option<&str>, sample_id: &s
     }
 }
 
+/// The JSON `Repair`: null unless the retry that adds one copy gave the
+/// call. It covers only that retry.
+fn repair_json(call: &D6Call) -> serde_json::Value {
+    match call.repair.as_ref() {
+        None => serde_json::Value::Null,
+        Some(r) => serde_json::json!({
+            "kind": "add_one_copy",
+            "variant": r.variant,
+            "count_from": r.count_from,
+            "count_to": r.count_to,
+            "alternatives": r.alternatives,
+        }),
+    }
+}
+
 /// Adds the keys that write out what the caller already knows. They come
 /// after every existing key, always in this one order: `No_call`, `Repair`,
-/// `CN_evidence`, `Structure_vote`. Built so far: `No_call`, `CN_evidence`.
+/// `CN_evidence`, `Structure_vote`. Built so far: `No_call`, `Repair`,
+/// `CN_evidence`.
 fn insert_trust_keys(call_json: &mut serde_json::Value, call: &D6Call) {
     let record = call_json.as_object_mut().expect("call_json is a JSON object");
     record.insert("No_call".to_string(), no_call_json(call));
+    record.insert("Repair".to_string(), repair_json(call));
     record.insert("CN_evidence".to_string(), cn_evidence_json(call));
 }
 
@@ -769,6 +786,7 @@ fn d6_star_caller(
             cn_evidence: Some(cn_evidence),
             high_cn_low_confidence,
             no_call_reason: Some(reason),
+            repair: None,
         };
     }
 
@@ -981,6 +999,7 @@ fn d6_star_caller(
             cn_evidence: Some(cn_evidence),
             high_cn_low_confidence,
             no_call_reason: Some(NoCallReason::CnvGroupNotReportable { tag: cnvtag.clone() }),
+            repair: None,
         };
     }
 
@@ -1433,6 +1452,7 @@ fn d6_star_caller(
         cn_evidence: Some(cn_evidence),
         high_cn_low_confidence,
         no_call_reason,
+        repair: star_called.repair,
     }
 }
 
@@ -2050,12 +2070,12 @@ mod tests {
         let mut record = serde_json::json!({"Coverage_MAD": 0.0, "Flags": {}, "Evidence": {}});
         insert_trust_keys(&mut record, &call_with_mixtures(None, false));
         let keys: Vec<&String> = record.as_object().unwrap().keys().collect();
-        assert_eq!(keys, ["Coverage_MAD", "Flags", "Evidence", "No_call", "CN_evidence"]);
+        assert_eq!(keys, ["Coverage_MAD", "Flags", "Evidence", "No_call", "Repair", "CN_evidence"]);
         let mut record = serde_json::json!({"Coverage_MAD": 0.0, "Flags": {}});
         insert_trust_keys(&mut record, &D6Call::no_call(0.0, 0.0, NoCallReason::NoNormalizedDepth));
         assert_eq!(
             serde_json::to_string(&record).unwrap(),
-            "{\"Coverage_MAD\":0.0,\"Flags\":{},\"No_call\":{\"reason\":\"no_normalized_depth\"},\"CN_evidence\":null}"
+            "{\"Coverage_MAD\":0.0,\"Flags\":{},\"No_call\":{\"reason\":\"no_normalized_depth\"},\"Repair\":null,\"CN_evidence\":null}"
         );
     }
 
@@ -2119,6 +2139,21 @@ mod tests {
         let call = D6Call { genotype: Some(String::new()), ..D6Call::no_call(0.0, 0.0, NoCallReason::NoNormalizedDepth) };
         assert!(no_call_json(&call).is_null());
         assert!(no_call_json(&pass_call()).is_null());
+    }
+
+    #[test]
+    fn repair_is_null_or_the_note_in_the_order_of_the_design_page() {
+        assert!(repair_json(&pass_call()).is_null());
+        let call = D6Call {
+            repair: Some(RepairNote {
+                variant: "g.42126611C>G".into(), count_from: 1, count_to: 2, alternatives: vec!["g.X".into()] }),
+            ..pass_call()
+        };
+        let j = repair_json(&call);
+        assert_eq!(
+            serde_json::to_string(&j).unwrap(),
+            "{\"kind\":\"add_one_copy\",\"variant\":\"g.42126611C>G\",\"count_from\":1,\"count_to\":2,\"alternatives\":[\"g.X\"]}"
+        );
     }
 
     #[test]
