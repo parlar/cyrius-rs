@@ -198,6 +198,47 @@ pub struct KmerValidationSummary {
     pub segments_summary: String,
 }
 
+/// Why a run ended without a Genotype (`No_call`). One variant for each
+/// no-call path of `d6_star_caller`, and one for a CYP2D6 contig that the
+/// alignment header does not hold.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NoCallReason {
+    /// The alignment file cannot be opened (only with `--countFilePath`).
+    AlignmentFileUnreadable { message: String },
+    DepthNormalizationFailed { message: String },
+    /// No normalised depth for the CYP2D6 + CYP2D7 region.
+    NoNormalizedDepth,
+    AlleleCountsUnreadable { message: String },
+    /// The mixture gave no total copy number. `gate` is the test that failed.
+    TotalCnNotCalled { total_cn_raw: f64, spacer_cn_raw: f64, gate: Option<GmmGate> },
+    /// `tag` is the CNV tag, or `None` when the vote gave none.
+    CnvGroupNotReportable { tag: Option<String> },
+    HaplotypeEvidenceUnreadable { message: String },
+    /// `matched` is true when a star-allele match exists but cannot be written
+    /// as a diplotype.
+    NoStarAlleleCall { call_info: Option<String>, matched: bool },
+    /// Replaces the reason of the path the run ended in. `path` is that
+    /// reason's text, or `not_recorded` when none was set.
+    Cyp2d6ContigNotInHeader { contig: String, path: String },
+}
+
+impl NoCallReason {
+    /// The text written as `reason`.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            NoCallReason::AlignmentFileUnreadable { .. } => "alignment_file_unreadable",
+            NoCallReason::DepthNormalizationFailed { .. } => "depth_normalization_failed",
+            NoCallReason::NoNormalizedDepth => "no_normalized_depth",
+            NoCallReason::AlleleCountsUnreadable { .. } => "allele_counts_unreadable",
+            NoCallReason::TotalCnNotCalled { .. } => "total_cn_not_called",
+            NoCallReason::CnvGroupNotReportable { .. } => "cnv_group_not_reportable",
+            NoCallReason::HaplotypeEvidenceUnreadable { .. } => "haplotype_evidence_unreadable",
+            NoCallReason::NoStarAlleleCall { .. } => "no_star_allele_call",
+            NoCallReason::Cyp2d6ContigNotInHeader { .. } => "cyp2d6_contig_not_in_header",
+        }
+    }
+}
+
 /// Full D6 call result (matches Python d6_call namedtuple)
 #[derive(Debug, Clone)]
 pub struct D6Call {
@@ -242,13 +283,17 @@ pub struct D6Call {
     /// True when the mixture gave no total copy number and the caller took the
     /// rounded raw value in its place.
     pub high_cn_low_confidence: bool,
+    /// Why there is no Genotype (`No_call`). Written only when the Genotype
+    /// is null.
+    pub no_call_reason: Option<NoCallReason>,
 }
 
 impl D6Call {
     /// Build an all-`None` no-call result carrying only the coverage stats.
     /// Used when the caller cannot proceed (e.g. depth normalization failed or
-    /// the alignment file could not be read).
-    pub fn no_call(coverage_mad: f64, median_depth: f64) -> Self {
+    /// the alignment file could not be read). The reason is required, so no
+    /// path that uses this can leave it out.
+    pub fn no_call(coverage_mad: f64, median_depth: f64, reason: NoCallReason) -> Self {
         D6Call {
             coverage_mad,
             median_depth,
@@ -277,6 +322,7 @@ impl D6Call {
             candidate_ranking: None,
             cn_evidence: None,
             high_cn_low_confidence: false,
+            no_call_reason: Some(reason),
         }
     }
 }

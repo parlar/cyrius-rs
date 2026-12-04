@@ -149,6 +149,8 @@ const RECORD: &[(&str, &str)] = &[
         r#""hmm_cnv":false,"clip_evidence":false,"d7_depth":false,"kmer_validation":false,"#,
         r#""candidate_ranking":false,"evidence_table":false,"zone_filter":false}"#,
     )),
+    // By hand (item 1 of the design page): a record with a Genotype has no no-call reason.
+    ("No_call", r#"null"#),
     // Pinned from the first run of the work branch with item 6, part 1 (not from ecbba88, which has no such key).
     ("CN_evidence", concat!(
         r#"{"total":{"raw_value":4.062,"scaled_value":2.031064260825496,"value_shift":0.985,"#,
@@ -568,6 +570,8 @@ fn reads_of_the_reference_give_star1_star1_pass_and_the_whole_pinned_output() {
     // By hand (item 6 of the design page): the copy-number evidence names the called states.
     assert_eq!(rec["CN_evidence"]["total"]["best_state"], 4, "best state of the total copy number");
     assert_eq!(rec["CN_evidence"]["spacer"]["best_state"], 2, "best state of the spacer");
+    // By hand (item 1): a call has no no-call reason.
+    assert!(rec["No_call"].is_null(), "No_call is {}", rec["No_call"]);
     assert_eq!(keys(&rec), pinned_keys(), "the key list");
     assert_eq!(run.tsv, TSV, "the TSV");
 
@@ -618,4 +622,11 @@ fn a_header_without_chr22_gives_no_call() {
     assert_eq!(rec["Spacer_CN"], 0);
     assert!(rec["CNV_group"].is_null(), "CNV_group is {}", rec["CNV_group"]);
     assert_eq!(rec["CNV_consensus"], "2,0,0,0,0");
+    // By hand (item 1 of the design page): the reason names the missing contig, and `path` is the reason of
+    // the path the run ended in, the CNV group that cannot be reported (as pinned above).
+    let no_call = rec["No_call"].as_object().expect("No_call is an object");
+    assert_eq!(no_call.keys().collect::<Vec<_>>(), ["reason", "contig", "path"]);
+    assert_eq!(rec["No_call"]["reason"], "cyp2d6_contig_not_in_header");
+    assert_eq!(rec["No_call"]["contig"], "chr22");
+    assert_eq!(rec["No_call"]["path"], "cnv_group_not_reportable");
 }

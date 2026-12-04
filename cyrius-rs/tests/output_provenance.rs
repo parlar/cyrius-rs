@@ -71,6 +71,43 @@ fn run_on_empty_bam(tag: &str, flags: &[&str]) -> (serde_json::Value, String) {
     (json["s1"].take(), tsv.unwrap())
 }
 
+/// The 33 keys of a record of the base commit `ecbba88`, in their order. Read from a run of that commit's
+/// binary on this test's empty BAM (2026-12-04).
+const OLD_KEYS: [&str; 33] = [
+    "Coverage_MAD", "Median_depth", "REP7_MAPQ0_fraction", "Header_drops_multimappers", "Uncallable_target_sites",
+    "Total_CN", "Spacer_CN", "Total_CN_raw", "Spacer_CN_raw", "Variants_called", "CNV_group", "Genotype", "Filter",
+    "Confidence", "Confidence_label", "Phasing_ambiguous", "Clinical_equivalence", "Long_read_recommended",
+    "Raw_star_allele", "Call_info", "Exon9_CN", "CNV_consensus", "d67_snp_call", "d67_snp_raw", "Variant_raw_count",
+    "Kmer_validation", "Resolver_posterior", "Resolved_by", "Phase_pairs", "Phase_pairs_truncated", "Tool_version",
+    "Tool_commit", "Flags",
+];
+
+/// Item 1 of the design page: an empty BAM ends where depth normalisation fails, and the record says so.
+/// The reason, the message and the TSV text are pinned from a run of the base commit `ecbba88` on the same
+/// empty BAM (its log line "Depth normalization failed: ..." and its TSV file).
+#[test]
+fn an_empty_bam_says_why_there_is_no_call() {
+    let (record, tsv) = run_on_empty_bam("nocall", &[]); // asserts exit status 0
+    assert!(record["Genotype"].is_null());
+    assert!(record["Filter"].is_null());
+    let keys: Vec<&str> = record.as_object().unwrap().keys().map(String::as_str).collect();
+    assert_eq!(&keys[..OLD_KEYS.len()], OLD_KEYS, "the 33 old keys first, in order");
+    assert_eq!(&keys[OLD_KEYS.len()..], ["No_call", "CN_evidence"], "the new keys after them");
+    assert_eq!(
+        record["No_call"],
+        serde_json::json!({
+            "reason": "depth_normalization_failed",
+            "message": "only 0 of 50 control regions usable (0.0% < 80% required); depth normalization is unreliable"
+        })
+    );
+    assert!(record["CN_evidence"].is_null());
+    assert_eq!(
+        tsv,
+        "Sample\tGenotype\tFilter\tConfidence\tActivity score\tPredicted phenotype\tPhasing_ambiguous\tLong_read_recommended\n\
+         s1\tNone\tNone\t0.23 (LOW)\tn/a\tn/a\tfalse\tfalse\n"
+    );
+}
+
 /// Every `FeatureFlags` field, in declaration order.
 const FLAG_NAMES: [&str; 15] = [
     "strand_bias_all",

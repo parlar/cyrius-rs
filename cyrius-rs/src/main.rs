@@ -378,11 +378,99 @@ fn cn_evidence_json(call: &D6Call) -> serde_json::Value {
     })
 }
 
+/// The JSON of one no-call reason: `reason` first, then its own fields.
+fn no_call_reason_json(reason: &NoCallReason) -> serde_json::Value {
+    let mut block = serde_json::Map::new();
+    block.insert("reason".to_string(), serde_json::json!(reason.as_str()));
+    match reason {
+        NoCallReason::AlignmentFileUnreadable { message }
+        | NoCallReason::DepthNormalizationFailed { message }
+        | NoCallReason::AlleleCountsUnreadable { message }
+        | NoCallReason::HaplotypeEvidenceUnreadable { message } => {
+            block.insert("message".to_string(), serde_json::json!(message));
+        }
+        NoCallReason::NoNormalizedDepth => {}
+        NoCallReason::TotalCnNotCalled { total_cn_raw, spacer_cn_raw, gate } => {
+            block.insert("total_cn_raw".to_string(), serde_json::json!(total_cn_raw));
+            block.insert("spacer_cn_raw".to_string(), serde_json::json!(spacer_cn_raw));
+            block.insert("gate".to_string(), serde_json::json!(gate.map(GmmGate::as_str)));
+        }
+        NoCallReason::CnvGroupNotReportable { tag } => {
+            block.insert("tag".to_string(), serde_json::json!(tag));
+        }
+        NoCallReason::NoStarAlleleCall { call_info, matched } => {
+            block.insert("call_info".to_string(), serde_json::json!(call_info));
+            block.insert("matched".to_string(), serde_json::json!(matched));
+        }
+        NoCallReason::Cyp2d6ContigNotInHeader { contig, path } => {
+            block.insert("contig".to_string(), serde_json::json!(contig));
+            block.insert("path".to_string(), serde_json::json!(path));
+        }
+    }
+    serde_json::Value::Object(block)
+}
+
+/// The text a no-call reason is known by when none was stored. Expected on 0
+/// records.
+const NOT_RECORDED: &str = "not_recorded";
+
+/// The JSON `No_call`: an object exactly when the Genotype is null, else
+/// null, whatever reason is stored. An empty text counts as a Genotype.
+fn no_call_json(call: &D6Call) -> serde_json::Value {
+    if call.genotype.is_some() {
+        return serde_json::Value::Null;
+    }
+    match call.no_call_reason.as_ref() {
+        Some(reason) => no_call_reason_json(reason),
+        None => serde_json::json!({ "reason": NOT_RECORDED }),
+    }
+}
+
+/// The reason and its numbers, for the log line of a no-call.
+fn no_call_reason_text(reason: Option<&NoCallReason>) -> String {
+    match reason {
+        Some(r) => format!("{} {}", r.as_str(), no_call_reason_json(r)),
+        None => NOT_RECORDED.to_string(),
+    }
+}
+
+/// Settles the reason of a no-call once the caller has returned, and writes
+/// its one log line. A record with a Genotype is not touched. When the header
+/// was read and lacks a CYP2D6 contig (`missing_contig`), the reason becomes
+/// `cyp2d6_contig_not_in_header`, with the first reason's text as `path`.
+fn settle_no_call(call: &mut D6Call, missing_contig: Option<&str>, sample_id: &str) {
+    if call.genotype.is_some() {
+        return;
+    }
+    let first = call.no_call_reason.take();
+    if first.is_none() {
+        log::warn!("Sample {}: no call, and no reason was recorded for it", sample_id);
+    }
+    match missing_contig {
+        Some(contig) => {
+            log::warn!(
+                "Sample {}: no call: the CYP2D6 contig {} is not in the alignment header; the run ended in: {}",
+                sample_id,
+                contig,
+                no_call_reason_text(first.as_ref())
+            );
+            let path = first.as_ref().map_or(NOT_RECORDED, NoCallReason::as_str).to_string();
+            call.no_call_reason =
+                Some(NoCallReason::Cyp2d6ContigNotInHeader { contig: contig.to_string(), path });
+        }
+        None => {
+            log::warn!("Sample {}: no call: {}", sample_id, no_call_reason_text(first.as_ref()));
+            call.no_call_reason = first;
+        }
+    }
+}
+
 /// Adds the keys that write out what the caller already knows. They come
 /// after every existing key, always in this one order: `No_call`, `Repair`,
-/// `CN_evidence`, `Structure_vote`. Built so far: `CN_evidence`.
+/// `CN_evidence`, `Structure_vote`. Built so far: `No_call`, `CN_evidence`.
 fn insert_trust_keys(call_json: &mut serde_json::Value, call: &D6Call) {
     let record = call_json.as_object_mut().expect("call_json is a JSON object");
+    record.insert("No_call".to_string(), no_call_json(call));
     record.insert("CN_evidence".to_string(), cn_evidence_json(call));
 }
 
@@ -500,7 +588,11 @@ fn d6_star_caller(
             Ok(r) => r,
             Err(e) => {
                 log::error!("Cannot open alignment file {}: {}", bam_path, e);
-                return D6Call::no_call(0.0, 0.0);
+                return D6Call::no_call(
+                    0.0,
+                    0.0,
+                    NoCallReason::AlignmentFileUnreadable { message: e.to_string() },
+                );
             }
         };
         cyrius_rs::depth_calling::bin_count::get_read_length(&mut reader)
@@ -512,7 +604,11 @@ fn d6_star_caller(
         Ok(d) => d,
         Err(e) => {
             log::error!("Depth normalization failed: {}", e);
-            return D6Call::no_call(0.0, 0.0);
+            return D6Call::no_call(
+                0.0,
+                0.0,
+                NoCallReason::DepthNormalizationFailed { message: e.to_string() },
+            );
         }
     };
 
@@ -520,7 +616,11 @@ fn d6_star_caller(
     if normalized_depth.normalized.get("d67").and_then(|v| *v).is_none() {
         return D6Call {
                 rep7_mapq0_fraction: normalized_depth.rep7_mapq0_fraction,
-                ..D6Call::no_call(normalized_depth.mad, normalized_depth.mediandepth)
+                ..D6Call::no_call(
+                    normalized_depth.mad,
+                    normalized_depth.mediandepth,
+                    NoCallReason::NoNormalizedDepth,
+                )
             };
     }
 
@@ -603,7 +703,11 @@ fn d6_star_caller(
                 rep7_mapq0_fraction: normalized_depth.rep7_mapq0_fraction,
                 cn_evidence: Some(cn_evidence),
                 high_cn_low_confidence,
-                ..D6Call::no_call(normalized_depth.mad, normalized_depth.mediandepth)
+                ..D6Call::no_call(
+                    normalized_depth.mad,
+                    normalized_depth.mediandepth,
+                    NoCallReason::AlleleCountsUnreadable { message: e.to_string() },
+                )
             };
         }
     };
@@ -645,6 +749,11 @@ fn d6_star_caller(
 
     // No-call due to total CN
     if raw_cn_call.d67_cn.is_none() {
+        let reason = NoCallReason::TotalCnNotCalled {
+            total_cn_raw: raw_cn_call.d67_depth,
+            spacer_cn_raw: raw_cn_call.spacer_depth,
+            gate: cn_evidence.total.gate,
+        };
         return D6Call {
             coverage_mad: normalized_depth.mad,
             median_depth: normalized_depth.mediandepth,
@@ -659,6 +768,7 @@ fn d6_star_caller(
             uncallable_target_sites: None,
             cn_evidence: Some(cn_evidence),
             high_cn_low_confidence,
+            no_call_reason: Some(reason),
         };
     }
 
@@ -870,6 +980,7 @@ fn d6_star_caller(
             uncallable_target_sites: None,
             cn_evidence: Some(cn_evidence),
             high_cn_low_confidence,
+            no_call_reason: Some(NoCallReason::CnvGroupNotReportable { tag: cnvtag.clone() }),
         };
     }
 
@@ -998,7 +1109,11 @@ fn d6_star_caller(
                 rep7_mapq0_fraction: normalized_depth.rep7_mapq0_fraction,
                 cn_evidence: Some(cn_evidence),
                 high_cn_low_confidence,
-                ..D6Call::no_call(normalized_depth.mad, normalized_depth.mediandepth)
+                ..D6Call::no_call(
+                    normalized_depth.mad,
+                    normalized_depth.mediandepth,
+                    NoCallReason::HaplotypeEvidenceUnreadable { message: e.to_string() },
+                )
             };
         }
     };
@@ -1046,6 +1161,10 @@ fn d6_star_caller(
         features,
     );
 
+    // For `No_call` when no Genotype is written: whether the match gave a
+    // call (the same test as the line below that takes the clean call).
+    let star_matched = star_called.call_info.is_some()
+        && star_called.call_info.as_deref() != Some("no_match");
     let mut genotype_filter = None;
     let mut final_star_allele_call = None;
     let mut resolver_posterior: Option<f64> = None;
@@ -1277,6 +1396,11 @@ fn d6_star_caller(
         None
     };
 
+    let no_call_reason = final_star_allele_call.is_none().then(|| NoCallReason::NoStarAlleleCall {
+        call_info: star_called.call_info.clone(),
+        matched: star_matched,
+    });
+
     D6Call {
         coverage_mad: normalized_depth.mad,
         median_depth: normalized_depth.mediandepth,
@@ -1308,6 +1432,7 @@ fn d6_star_caller(
         candidate_ranking,
         cn_evidence: Some(cn_evidence),
         high_cn_low_confidence,
+        no_call_reason,
     }
 }
 
@@ -1390,6 +1515,9 @@ fn main() {
     // `region_dic` contigs are derived from the same resolved `genome` and so
     // agree with them today; widening the check would add duplicate noise, not
     // coverage.
+    //
+    // The first contig it did not find is kept for `No_call`.
+    let mut missing_contig: Option<String> = None;
     if let Some(contigs) = header_contigs.as_deref() {
         let targets =
             contig_check_targets(&call_parameters.snp_db.nchr, &call_parameters.var_db.nchr);
@@ -1402,6 +1530,7 @@ fn main() {
                 contigs,
             ) {
                 log::error!("{}", message);
+                missing_contig.get_or_insert(target);
             }
         }
     }
@@ -1441,6 +1570,7 @@ fn main() {
         index_name.as_deref(),
         &features,
     );
+    settle_no_call(&mut cyp2d6_call, missing_contig.as_deref(), &sample_id);
 
     if cyp2d6_call.coverage_mad > MAD_THRESHOLD {
         log::warn!(
@@ -1826,7 +1956,8 @@ mod tests {
             total_cn_raw: Some(4.0),
             spacer_cn_raw: Some(4.0),
             filter: Some("PASS".to_string()),
-            ..D6Call::no_call(0.1, 33.0)
+            no_call_reason: None,
+            ..D6Call::no_call(0.1, 33.0, NoCallReason::NoNormalizedDepth)
         }
     }
 
@@ -1859,7 +1990,8 @@ mod tests {
 
     #[test]
     fn cn_evidence_is_null_when_the_mixtures_did_not_run() {
-        assert_eq!(cn_evidence_json(&D6Call::no_call(0.0, 0.0)), serde_json::Value::Null);
+        let call = D6Call::no_call(0.0, 0.0, NoCallReason::NoNormalizedDepth);
+        assert_eq!(cn_evidence_json(&call), serde_json::Value::Null);
     }
 
     #[test]
@@ -1918,10 +2050,111 @@ mod tests {
         let mut record = serde_json::json!({"Coverage_MAD": 0.0, "Flags": {}, "Evidence": {}});
         insert_trust_keys(&mut record, &call_with_mixtures(None, false));
         let keys: Vec<&String> = record.as_object().unwrap().keys().collect();
-        assert_eq!(keys, ["Coverage_MAD", "Flags", "Evidence", "CN_evidence"]);
+        assert_eq!(keys, ["Coverage_MAD", "Flags", "Evidence", "No_call", "CN_evidence"]);
         let mut record = serde_json::json!({"Coverage_MAD": 0.0, "Flags": {}});
-        insert_trust_keys(&mut record, &D6Call::no_call(0.0, 0.0));
-        assert_eq!(serde_json::to_string(&record).unwrap(), "{\"Coverage_MAD\":0.0,\"Flags\":{},\"CN_evidence\":null}");
+        insert_trust_keys(&mut record, &D6Call::no_call(0.0, 0.0, NoCallReason::NoNormalizedDepth));
+        assert_eq!(
+            serde_json::to_string(&record).unwrap(),
+            "{\"Coverage_MAD\":0.0,\"Flags\":{},\"No_call\":{\"reason\":\"no_normalized_depth\"},\"CN_evidence\":null}"
+        );
+    }
+
+    /// One example of each of the nine reasons, with the JSON the design page gives for it.
+    fn every_reason() -> Vec<(NoCallReason, serde_json::Value)> {
+        use serde_json::json;
+        vec![
+            (NoCallReason::AlignmentFileUnreadable { message: "m2".into() },
+             json!({"reason": "alignment_file_unreadable", "message": "m2"})),
+            (NoCallReason::DepthNormalizationFailed { message: "m3".into() },
+             json!({"reason": "depth_normalization_failed", "message": "m3"})),
+            (NoCallReason::NoNormalizedDepth, json!({"reason": "no_normalized_depth"})),
+            (NoCallReason::AlleleCountsUnreadable { message: "m5".into() },
+             json!({"reason": "allele_counts_unreadable", "message": "m5"})),
+            (NoCallReason::TotalCnNotCalled {
+                total_cn_raw: 4.47, spacer_cn_raw: 2.01, gate: Some(GmmGate::PosteriorBelowCutoff) },
+             json!({"reason": "total_cn_not_called", "total_cn_raw": 4.47, "spacer_cn_raw": 2.01,
+                    "gate": "posterior_below_cutoff"})),
+            (NoCallReason::CnvGroupNotReportable { tag: None },
+             json!({"reason": "cnv_group_not_reportable", "tag": null})),
+            (NoCallReason::HaplotypeEvidenceUnreadable { message: "m8".into() },
+             json!({"reason": "haplotype_evidence_unreadable", "message": "m8"})),
+            (NoCallReason::NoStarAlleleCall { call_info: Some("no_match".into()), matched: false },
+             json!({"reason": "no_star_allele_call", "call_info": "no_match", "matched": false})),
+            (NoCallReason::Cyp2d6ContigNotInHeader { contig: "chr22".into(), path: "no_normalized_depth".into() },
+             json!({"reason": "cyp2d6_contig_not_in_header", "contig": "chr22", "path": "no_normalized_depth"})),
+        ]
+    }
+
+    fn keys_of(v: &serde_json::Value) -> Vec<String> {
+        v.as_object().unwrap().keys().cloned().collect()
+    }
+
+    #[test]
+    fn each_no_call_reason_has_its_json_in_the_order_of_the_design_page() {
+        let all = every_reason();
+        assert_eq!(all.len(), 9);
+        for (reason, want) in all {
+            let call = D6Call::no_call(0.0, 0.0, reason);
+            let got = no_call_json(&call);
+            assert_eq!(got, want);
+            assert_eq!(keys_of(&got), keys_of(&want), "field order of {}", want["reason"]);
+        }
+        // The other fields of the two that carry an option.
+        let call = D6Call::no_call(0.0, 0.0, NoCallReason::CnvGroupNotReportable { tag: Some("odd".into()) });
+        assert_eq!(no_call_json(&call)["tag"], "odd");
+        let call = D6Call::no_call(0.0, 0.0, NoCallReason::NoStarAlleleCall { call_info: None, matched: true });
+        assert_eq!(no_call_json(&call), serde_json::json!({"reason": "no_star_allele_call", "call_info": null, "matched": true}));
+        let call = D6Call::no_call(0.0, 0.0, NoCallReason::TotalCnNotCalled {
+            total_cn_raw: 1.0, spacer_cn_raw: 2.0, gate: None });
+        assert!(no_call_json(&call)["gate"].is_null());
+    }
+
+    #[test]
+    fn no_call_is_null_when_there_is_a_genotype_whatever_reason_is_stored() {
+        for (reason, _) in every_reason() {
+            let call = D6Call { genotype: Some("*1/*1".into()), ..D6Call::no_call(0.0, 0.0, reason) };
+            assert!(no_call_json(&call).is_null());
+        }
+        // An empty text counts as a Genotype here.
+        let call = D6Call { genotype: Some(String::new()), ..D6Call::no_call(0.0, 0.0, NoCallReason::NoNormalizedDepth) };
+        assert!(no_call_json(&call).is_null());
+        assert!(no_call_json(&pass_call()).is_null());
+    }
+
+    #[test]
+    fn a_no_call_with_no_reason_stored_reads_not_recorded() {
+        let call = D6Call { no_call_reason: None, ..D6Call::no_call(0.0, 0.0, NoCallReason::NoNormalizedDepth) };
+        assert_eq!(no_call_json(&call), serde_json::json!({"reason": "not_recorded"}));
+    }
+
+    #[test]
+    fn a_missing_contig_replaces_the_reason_of_a_no_call_only() {
+        let reason = NoCallReason::CnvGroupNotReportable { tag: Some("odd".into()) };
+        // A missing contig and a null Genotype: replaced; `path` holds the first reason.
+        let mut call = D6Call::no_call(0.0, 0.0, reason.clone());
+        settle_no_call(&mut call, Some("chr22"), "s1");
+        assert_eq!(
+            no_call_json(&call),
+            serde_json::json!({"reason": "cyp2d6_contig_not_in_header", "contig": "chr22", "path": "cnv_group_not_reportable"})
+        );
+        // A missing contig and a Genotype: nothing changes.
+        let mut call = pass_call();
+        call.no_call_reason = Some(reason.clone());
+        settle_no_call(&mut call, Some("chr22"), "s1");
+        assert_eq!(call.no_call_reason, Some(reason.clone()));
+        assert_eq!(call.genotype.as_deref(), Some("*1/*1"));
+        // No missing contig and a null Genotype: nothing changes.
+        let mut call = D6Call::no_call(0.0, 0.0, reason.clone());
+        settle_no_call(&mut call, None, "s1");
+        assert_eq!(call.no_call_reason, Some(reason.clone()));
+        // No contig list read: `main` passes no missing contig, so this is the case above. A missing contig with
+        // no reason stored: `path` reads `not_recorded`.
+        let mut call = D6Call { no_call_reason: None, ..D6Call::no_call(0.0, 0.0, reason) };
+        settle_no_call(&mut call, Some("22"), "s1");
+        assert_eq!(
+            no_call_json(&call),
+            serde_json::json!({"reason": "cyp2d6_contig_not_in_header", "contig": "22", "path": "not_recorded"})
+        );
     }
 
     fn misfit_evidence() -> serde_json::Value {
@@ -2039,7 +2272,8 @@ mod tests {
             genotype: Some("*unsorted/call".to_string()),
             total_cn_raw: Some(5.25),
             spacer_cn_raw: Some(6.75),
-            ..D6Call::no_call(0.1, 33.0)
+            no_call_reason: None,
+            ..D6Call::no_call(0.1, 33.0, NoCallReason::NoNormalizedDepth)
         };
         let v = call_view(&call, Some("*json/genotype"));
         assert_eq!(v.total_cn, Some(5));
@@ -2050,7 +2284,7 @@ mod tests {
         assert_eq!(v.genotype, Some("*json/genotype"));
         assert_eq!(v.total_cn_raw, Some(5.25));
         // A no-call: every predicate field is None.
-        let nc = D6Call::no_call(0.1, 33.0);
+        let nc = D6Call::no_call(0.1, 33.0, NoCallReason::NoNormalizedDepth);
         let v = call_view(&nc, None);
         assert_eq!(
             (v.total_cn, v.cnv_group, v.spacer_cn, v.cnv_consensus, v.exon9_cn, v.genotype, v.total_cn_raw),
@@ -2061,7 +2295,7 @@ mod tests {
     #[test]
     fn evidence_json_unopenable_bam_is_the_error_block() {
         let db = get_snp_position(data::SNP_FILE, "chr38", None);
-        let call = D6Call::no_call(0.0, 0.0);
+        let call = D6Call::no_call(0.0, 0.0, NoCallReason::NoNormalizedDepth);
         let missing = std::env::temp_dir().join(format!("cyrius_evidence_missing_{}.bam", std::process::id()));
         let ev = evidence_json(&call, None, missing.to_str().unwrap(), None, None, &db);
         assert_eq!(ev["status"], "error", "{ev}");
