@@ -1,0 +1,10 @@
+{
+ "about": "Broken on purpose: the Filter of a call is forced to PASS where the call is put together. Only some files can catch it.",
+ "edits": [
+  {
+   "file": "cyrius-rs/src/main.rs",
+   "old": "        filter: genotype_filter,\n",
+   "new": "        filter: genotype_filter.map(|_| \"PASS\".to_string()),\n"
+  }
+ ]
+}

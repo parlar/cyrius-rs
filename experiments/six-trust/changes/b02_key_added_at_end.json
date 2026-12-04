@@ -1,0 +1,10 @@
+{
+ "about": "Broken on purpose: a new key at the end, where none is expected. Every file must catch it.",
+ "edits": [
+  {
+   "file": "cyrius-rs/src/main.rs",
+   "old": "    json_map.insert(sample_id.clone(), call_json);",
+   "new": "    call_json\n        .as_object_mut()\n        .expect(\"call_json is a JSON object\")\n        .insert(\"Extra_key\".to_string(), serde_json::json!(1));\n    json_map.insert(sample_id.clone(), call_json);"
+  }
+ ]
+}

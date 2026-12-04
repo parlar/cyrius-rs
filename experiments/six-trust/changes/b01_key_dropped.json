@@ -1,0 +1,10 @@
+{
+ "about": "Broken on purpose: the existing key Exon9_CN is dropped. Every file must catch it.",
+ "edits": [
+  {
+   "file": "cyrius-rs/src/main.rs",
+   "old": "        \"Exon9_CN\": cyp2d6_call.exon9_cn,\n",
+   "new": ""
+  }
+ ]
+}

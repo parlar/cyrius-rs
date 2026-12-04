@@ -1,0 +1,10 @@
+{
+ "about": "Broken on purpose: the retry keeps the last try that gave the call, not the first. Only some files can catch it.",
+ "edits": [
+  {
+   "file": "cyrius-rs/src/caller/match_star_allele.rs",
+   "old": "            if unambiguous\n                && !matched_calls.iter().any(|m| m.star_call == matchtag_new.star_call)\n            {\n                matched_calls.push(matchtag_new);\n            }\n",
+   "new": "            if unambiguous {\n                if let Some(i) = matched_calls\n                    .iter()\n                    .position(|m| m.star_call == matchtag_new.star_call)\n                {\n                    matched_calls[i] = matchtag_new;\n                } else {\n                    matched_calls.push(matchtag_new);\n                }\n            }\n"
+  }
+ ]
+}

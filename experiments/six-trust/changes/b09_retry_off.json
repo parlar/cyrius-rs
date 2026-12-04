@@ -1,0 +1,10 @@
+{
+ "about": "Broken on purpose: the retry (retry_add_one_copy) is switched off. Only some files can catch it.",
+ "edits": [
+  {
+   "file": "cyrius-rs/src/caller/match_star_allele.rs",
+   "old": "            if let Some(mt) = retry_add_one_copy(var_observed, cnvcall, dic) {",
+   "new": "            if let Some(mt) = retry_add_one_copy(var_observed, cnvcall, dic).filter(|_| false) {"
+  }
+ ]
+}

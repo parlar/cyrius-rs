@@ -1,0 +1,10 @@
+{
+ "about": "Broken on purpose: the keys Total_CN and Spacer_CN swapped. Every file must catch it.",
+ "edits": [
+  {
+   "file": "cyrius-rs/src/main.rs",
+   "old": "        \"Total_CN\": cyp2d6_call.total_cn,\n        \"Spacer_CN\": cyp2d6_call.spacer_cn,\n",
+   "new": "        \"Spacer_CN\": cyp2d6_call.spacer_cn,\n        \"Total_CN\": cyp2d6_call.total_cn,\n"
+  }
+ ]
+}

@@ -1,0 +1,10 @@
+{
+ "about": "Control: one comment changed, nothing else. Must give 0 differences.",
+ "edits": [
+  {
+   "file": "cyrius-rs/src/main.rs",
+   "old": "    // Write JSON\n",
+   "new": "    // Write the JSON\n"
+  }
+ ]
+}

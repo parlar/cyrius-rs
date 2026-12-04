@@ -1,0 +1,10 @@
+{
+ "about": "Broken on purpose: POSTERIOR_CUTOFF 0.95 changed to 0.9. Only some files can catch it.",
+ "edits": [
+  {
+   "file": "cyrius-rs/src/depth_calling/gmm.rs",
+   "old": "const POSTERIOR_CUTOFF: f64 = 0.95;",
+   "new": "const POSTERIOR_CUTOFF: f64 = 0.9;"
+  }
+ ]
+}

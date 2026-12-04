@@ -1,0 +1,10 @@
+{
+ "about": "Broken on purpose: the two haplotypes of each diplotype are written in reverse order in the JSON Genotype. Only some files can catch it.",
+ "edits": [
+  {
+   "file": "cyrius-rs/src/main.rs",
+   "old": "    let sorted_json_genotype = sorted_genotype.clone();\n",
+   "new": "    let sorted_json_genotype = sorted_genotype.clone().map(|g| {\n        g.split(';')\n            .map(|d| d.split('/').rev().collect::<Vec<_>>().join(\"/\"))\n            .collect::<Vec<_>>()\n            .join(\";\")\n    });\n"
+  }
+ ]
+}

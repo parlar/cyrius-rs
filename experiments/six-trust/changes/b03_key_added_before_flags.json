@@ -1,0 +1,10 @@
+{
+ "about": "Broken on purpose: a new key before Flags. Every file must catch it.",
+ "edits": [
+  {
+   "file": "cyrius-rs/src/main.rs",
+   "old": "        \"Flags\": flags_json,\n    });",
+   "new": "        \"Extra_key\": 1,\n        \"Flags\": flags_json,\n    });"
+  }
+ ]
+}

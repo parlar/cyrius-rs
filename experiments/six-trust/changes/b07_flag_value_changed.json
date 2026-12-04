@@ -1,0 +1,10 @@
+{
+ "about": "Broken on purpose: the value of het_check inside Flags is turned around. Every file must catch it.",
+ "edits": [
+  {
+   "file": "cyrius-rs/src/main.rs",
+   "old": "        het_check: cli.het_check,\n",
+   "new": "        het_check: !cli.het_check,\n"
+  }
+ ]
+}

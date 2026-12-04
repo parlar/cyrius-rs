@@ -1,0 +1,10 @@
+{
+ "about": "Broken on purpose: one TSV column of a sample's row is renamed in the header. Every file must catch it.",
+ "edits": [
+  {
+   "file": "cyrius-rs/src/main.rs",
+   "old": "    tsv_content.push_str(\"Sample\\tGenotype\\tFilter\\tConfidence\\tActivity score\\t",
+   "new": "    tsv_content.push_str(\"Sample\\tGenotype\\tFilter\\tConfidence\\tActivity_score\\t"
+  }
+ ]
+}
