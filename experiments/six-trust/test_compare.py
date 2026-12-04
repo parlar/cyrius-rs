@@ -160,6 +160,20 @@ class Passes(Base):
         self.assertIn("records with a null Genotype seen by the No_call check: 1", out)
 
 
+    def test_an_old_folder_run_on_all_of_s_is_compared_on_a_part(self):
+        # amendment 1: the first OLD output of step 2 (all of S) against a build run on a part of S
+        part = os.path.join(self.tmp.name, "part.txt")
+        put(part, "# a part\ns2\n")
+        for key in [k for k in self.new.runs if k[0] == "S" and k[2] != "s2"]:
+            del self.new.runs[key]
+        self.new.manifest["s part"] = part
+        self.old.runs[("S", "1", "s1")]["rec"] = setv(self.old.runs[("S", "1", "s1")]["rec"], "Genotype", "*4/*4")
+        rc, out = self.run_compare(expect=6, extra=["--s-part", part])
+        self.assertEqual(rc, 0, out)
+        self.assertIn("runs compared: 6 (the plan gives 6); identical: 6; differing: 0", out)
+        self.assertIn("RESULT: no difference", out)
+
+
 class Fails(Base):
     def fails(self, needle, **kw):
         rc, out = self.run_compare(**kw)
@@ -277,6 +291,14 @@ class Fails(Base):
     def test_a_folder_that_was_run_on_a_part_of_the_simulated_files(self):
         self.old.manifest["s part"] = "/somewhere/part.txt"
         self.fails("the old folder was run on other sets, settings or another part of S")
+
+    def test_a_folder_that_was_run_on_another_part_than_the_comparison_names(self):
+        # amendment 1: a folder run on all of S covers any part, but a folder run on a different part does not
+        part = os.path.join(self.tmp.name, "part.txt")
+        put(part, "s2\n")
+        self.old.manifest["s part"] = "/somewhere/other_part.txt"
+        self.new.manifest["s part"] = part
+        self.fails("the old folder was run on other sets, settings or another part of S", expect=6, extra=["--s-part", part])
 
     def test_a_wrong_stamp_that_is_not_a_stamp_is_not_printed(self):
         self.each_new(lambda rec: setv(rec, "Tool_commit", SECRET))

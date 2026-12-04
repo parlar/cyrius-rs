@@ -479,8 +479,9 @@ def cmd_compare(a):
         if man[0].get("label") == man[1].get("label"):
             fail.append(f"both folders carry the label {man[0].get('label')}")
         for m, which in zip(man, ("old", "new")):
+            # amendment 1 of the plan: a folder run on all of S (no part) covers any part; only the part's runs are read
             if not (set(sets) <= set(m.get("sets", ())) and set(settings) <= set(m.get("settings", ()))
-                    and (m.get("s part") == a.s_part or "S" not in sets)):
+                    and (m.get("s part") == a.s_part or m.get("s part") is None or "S" not in sets)):
                 fail.append(f"the {which} folder was run on other sets, settings or another part of S than this comparison names")
         h_old, h_new = man[0]["binary sha256"], man[1]["binary sha256"]
         say(f"binaries (SHA-256): old {h_old[:16]} ({man[0]['version text']}), new {h_new[:16]} ({man[1]['version text']})")
