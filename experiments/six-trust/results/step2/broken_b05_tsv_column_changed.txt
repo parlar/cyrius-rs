@@ -1,0 +1,433 @@
+comparison: old = /home/parlar_ai/cyrius-research/six-trust/out/old, new = /home/parlar_ai/cyrius-research/six-trust/out/b05_tsv_column_changed
+expected stamps: old "ecbba88", new "ecbba88-dirty"; expected new keys: none
+sets ['B', 'S'], settings ['1', '2', '3', '4', '5', '6'], part of S: /home/parlar_ai/dev/cyrius-rs-trust/experiments/six-trust/files_S_part.txt
+binaries (SHA-256): old b62fa9e915e5dce3 (BCyrius 1.0.5 (ecbba88)), new db94fbb5cd76e458 (BCyrius 1.0.5 (ecbba88-dirty))
+
+runs compared: 1727 (the plan gives 1727); identical: 0; differing: 1727
+runs where both builds end with an exit status other than 0: 0
+
+differing runs (set/setting/name, then what differs):
+  distinct files that differ: 322 (B 117, S 205, T 0)
+       6 x HG00096.tsv
+       6 x HG00111.tsv
+       6 x HG002.tsv
+       6 x HG00276.tsv
+       6 x HG003.tsv
+       6 x HG00337.tsv
+       6 x HG00373.tsv
+       6 x HG004.tsv
+       6 x HG00421.tsv
+       6 x HG00423.tsv
+       6 x HG00436.tsv
+       6 x HG00463.tsv
+       6 x HG005.tsv
+       6 x HG00589.tsv
+       6 x HG006.tsv
+       6 x HG007.tsv
+       6 x HG01086.tsv
+       6 x HG01094.tsv
+       6 x HG01108.tsv
+       6 x HG01190.tsv
+       6 x HG01680.tsv
+       6 x HG02373.tsv
+       6 x HG02657.tsv
+       6 x HG03225.tsv
+       6 x HG03246.tsv
+       6 x HG03259.tsv
+       6 x HG03619.tsv
+       6 x HG03643.tsv
+       6 x HG03703.tsv
+       6 x HG03780.tsv
+       6 x HG03781.tsv
+       6 x HG03882.tsv
+       6 x HG04206.tsv
+       6 x NA06989.tsv
+       6 x NA06991.tsv
+       6 x NA07000.tsv
+       6 x NA07019.tsv
+       6 x NA07029.tsv
+       6 x NA07055.tsv
+       6 x NA07056.tsv
+       6 x NA07348.tsv
+       6 x NA07357.tsv
+       6 x NA10831.tsv
+       6 x NA10847.tsv
+       6 x NA10851.tsv
+       6 x NA10854.tsv
+       6 x NA10855.tsv
+       6 x NA10860.tsv
+       6 x NA11832.tsv
+       6 x NA11839.tsv
+       6 x NA11993.tsv
+       6 x NA12003.tsv
+       6 x NA12006.tsv
+       6 x NA12145.tsv
+       6 x NA12154.tsv
+       6 x NA12156.tsv
+       6 x NA12717.tsv
+       6 x NA12813.tsv
+       6 x NA12873.tsv
+       6 x NA12878.tsv
+       6 x NA18484.tsv
+       6 x NA18509.tsv
+       6 x NA18518.tsv
+       6 x NA18519.tsv
+       6 x NA18524.tsv
+       6 x NA18526.tsv
+       6 x NA18540.tsv
+       6 x NA18544.tsv
+       6 x NA18545.tsv
+       6 x NA18552.tsv
+       6 x NA18563.tsv
+       6 x NA18564.tsv
+       6 x NA18565.tsv
+       6 x NA18572.tsv
+       6 x NA18617.tsv
+       6 x NA18632.tsv
+       6 x NA18642.tsv
+       6 x NA18855.tsv
+       6 x NA18861.tsv
+       6 x NA18868.tsv
+       6 x NA18942.tsv
+       6 x NA18952.tsv
+       6 x NA18959.tsv
+       6 x NA18966.tsv
+       6 x NA18973.tsv
+       6 x NA18980.tsv
+       6 x NA18992.tsv
+       6 x NA19003.tsv
+       6 x NA19007.tsv
+       6 x NA19095.tsv
+       6 x NA19109.tsv
+       6 x NA19122.tsv
+       6 x NA19143.tsv
+       6 x NA19147.tsv
+       6 x NA19174.tsv
+       6 x NA19176.tsv
+       6 x NA19178.tsv
+       6 x NA19207.tsv
+       6 x NA19213.tsv
+       6 x NA19226.tsv
+       6 x NA19239.tsv
+       6 x NA19317.tsv
+       6 x NA19777.tsv
+       6 x NA19785.tsv
+       6 x NA19789.tsv
+       6 x NA19790.tsv
+       6 x NA19819.tsv
+       6 x NA19908.tsv
+       6 x NA19917.tsv
+       6 x NA19920.tsv
+       6 x NA20289.tsv
+       6 x NA20296.tsv
+       6 x NA20509.tsv
+       6 x NA20803.tsv
+       6 x NA20875.tsv
+       6 x NA21105.tsv
+       6 x NA21781.tsv
+       5 x HG00133_100_s1.003.tsv
+       5 x HG00133_100_s103.tsv
+       5 x HG00133_100_s112.tsv
+       5 x HG00133_100_s120.tsv
+       5 x HG00133_100_s129.tsv
+       5 x HG00133_100_s139.tsv
+       5 x HG00133_100_s148.tsv
+       5 x HG00133_100_s155.tsv
+       5 x HG00133_100_s165.tsv
+       5 x HG00133_100_s174.tsv
+       5 x HG00133_100_s183.tsv
+       5 x HG00133_100_s21.tsv
+       5 x HG00133_100_s3.tsv
+       5 x HG00133_100_s39.tsv
+       5 x HG00133_100_s4.012.tsv
+       5 x HG00133_100_s41.009.tsv
+       5 x HG00133_100_s50.tsv
+       5 x HG00133_100_s6.002.tsv
+       5 x HG00133_100_s71.tsv
+       5 x HG00133_100_s86.tsv
+       5 x HG00133_100_s95.tsv
+       5 x HG00133_150_s1.011.tsv
+       5 x HG00133_150_s104.tsv
+       5 x HG00133_150_s113.tsv
+       5 x HG00133_150_s121.tsv
+       5 x HG00133_150_s130.tsv
+       5 x HG00133_150_s14.tsv
+       5 x HG00133_150_s149.tsv
+       5 x HG00133_150_s156.tsv
+       5 x HG00133_150_s166.tsv
+       5 x HG00133_150_s175.tsv
+       5 x HG00133_150_s184.tsv
+       5 x HG00133_150_s22.tsv
+       5 x HG00133_150_s30.tsv
+       5 x HG00133_150_s4.002.tsv
+       5 x HG00133_150_s4.014.tsv
+       5 x HG00133_150_s41.tsv
+       5 x HG00133_150_s51.tsv
+       5 x HG00133_150_s6.003.tsv
+       5 x HG00133_150_s72.tsv
+       5 x HG00133_150_s87.tsv
+       5 x HG00133_150_s96.tsv
+       5 x HG01928_100_s1.034.tsv
+       5 x HG01928_100_s105.tsv
+       5 x HG01928_100_s114.tsv
+       5 x HG01928_100_s122.tsv
+       5 x HG01928_100_s131.tsv
+       5 x HG01928_100_s140.tsv
+       5 x HG01928_100_s15.003.tsv
+       5 x HG01928_100_s157.tsv
+       5 x HG01928_100_s167.tsv
+       5 x HG01928_100_s176.tsv
+       5 x HG01928_100_s185.tsv
+       5 x HG01928_100_s23.tsv
+       5 x HG01928_100_s31.tsv
+       5 x HG01928_100_s4.003.tsv
+       5 x HG01928_100_s4.015.tsv
+       5 x HG01928_100_s42.tsv
+       5 x HG01928_100_s52.tsv
+       5 x HG01928_100_s6.tsv
+       5 x HG01928_100_s73.tsv
+       5 x HG01928_100_s88.tsv
+       5 x HG01928_100_s97.tsv
+       5 x HG01928_150_s10.001.tsv
+       5 x HG01928_150_s106.tsv
+       5 x HG01928_150_s115.tsv
+       5 x HG01928_150_s123.tsv
+       5 x HG01928_150_s132.tsv
+       5 x HG01928_150_s142.tsv
+       5 x HG01928_150_s15.tsv
+       5 x HG01928_150_s158.tsv
+       5 x HG01928_150_s168.tsv
+       5 x HG01928_150_s177.tsv
+       5 x HG01928_150_s19.002.tsv
+       5 x HG01928_150_s24.tsv
+       5 x HG01928_150_s32.tsv
+       5 x HG01928_150_s4.004.tsv
+       5 x HG01928_150_s4.019.tsv
+       5 x HG01928_150_s43.tsv
+       5 x HG01928_150_s53.tsv
+       5 x HG01928_150_s60.tsv
+       5 x HG01928_150_s74.tsv
+       5 x HG01928_150_s89.tsv
+       5 x HG01928_150_s98.tsv
+       5 x HG02273_100_s10.002.tsv
+       5 x HG02273_100_s107.tsv
+       5 x HG02273_100_s116.tsv
+       5 x HG02273_100_s124.002.tsv
+       5 x HG02273_100_s133.tsv
+       5 x HG02273_100_s143.tsv
+       5 x HG02273_100_s150.002.tsv
+       5 x HG02273_100_s159.tsv
+       5 x HG02273_100_s169.tsv
+       5 x HG02273_100_s178.tsv
+       5 x HG02273_100_s19.tsv
+       5 x HG02273_100_s25.tsv
+       5 x HG02273_100_s33.tsv
+       5 x HG02273_100_s4.005.tsv
+       5 x HG02273_100_s4.021.tsv
+       5 x HG02273_100_s44.tsv
+       5 x HG02273_100_s54.tsv
+       5 x HG02273_100_s62.tsv
+       5 x HG02273_100_s75.tsv
+       5 x HG02273_100_s9.tsv
+       5 x HG02273_100_s99.tsv
+       5 x HG02273_150_s10.009.tsv
+       5 x HG02273_150_s108.tsv
+       5 x HG02273_150_s117.tsv
+       5 x HG02273_150_s124.tsv
+       5 x HG02273_150_s134.tsv
+       5 x HG02273_150_s144.tsv
+       5 x HG02273_150_s150.tsv
+       5 x HG02273_150_s160.tsv
+       5 x HG02273_150_s17.tsv
+       5 x HG02273_150_s179.tsv
+       5 x HG02273_150_s2.001.tsv
+       5 x HG02273_150_s26.tsv
+       5 x HG02273_150_s34.tsv
+       5 x HG02273_150_s4.006.tsv
+       5 x HG02273_150_s4.027.tsv
+       5 x HG02273_150_s45.tsv
+       5 x HG02273_150_s55.tsv
+       5 x HG02273_150_s64.tsv
+       5 x HG02273_150_s8.tsv
+       5 x HG02273_150_s90.tsv
+       5 x HG04115_100_s10.tsv
+       5 x HG04115_100_s109.tsv
+       5 x HG04115_100_s118.tsv
+       5 x HG04115_100_s125.tsv
+       5 x HG04115_100_s135.tsv
+       5 x HG04115_100_s145.tsv
+       5 x HG04115_100_s151.tsv
+       5 x HG04115_100_s161.tsv
+       5 x HG04115_100_s170.tsv
+       5 x HG04115_100_s18.tsv
+       5 x HG04115_100_s2.002.tsv
+       5 x HG04115_100_s27.tsv
+       5 x HG04115_100_s35.tsv
+       5 x HG04115_100_s4.007.tsv
+       5 x HG04115_100_s4.034.tsv
+       5 x HG04115_100_s46.tsv
+       5 x HG04115_100_s56.002.tsv
+       5 x HG04115_100_s65.tsv
+       5 x HG04115_100_s81.tsv
+       5 x HG04115_100_s91.tsv
+       5 x HG04115_150_s100.tsv
+       5 x HG04115_150_s11.tsv
+       5 x HG04115_150_s119.tsv
+       5 x HG04115_150_s126.tsv
+       5 x HG04115_150_s136.tsv
+       5 x HG04115_150_s146.002.tsv
+       5 x HG04115_150_s152.tsv
+       5 x HG04115_150_s162.tsv
+       5 x HG04115_150_s171.tsv
+       5 x HG04115_150_s180.tsv
+       5 x HG04115_150_s2.029.tsv
+       5 x HG04115_150_s28.tsv
+       5 x HG04115_150_s37.tsv
+       5 x HG04115_150_s4.008.tsv
+       5 x HG04115_150_s4.035.tsv
+       5 x HG04115_150_s47.tsv
+       5 x HG04115_150_s56.tsv
+       5 x HG04115_150_s69.tsv
+       5 x HG04115_150_s82.tsv
+       5 x HG04115_150_s92.tsv
+       5 x NA18943_100_s101.tsv
+       5 x NA18943_100_s110.tsv
+       5 x NA18943_100_s12.002.tsv
+       5 x NA18943_100_s127.tsv
+       5 x NA18943_100_s137.tsv
+       5 x NA18943_100_s146.tsv
+       5 x NA18943_100_s153.tsv
+       5 x NA18943_100_s163.tsv
+       5 x NA18943_100_s172.tsv
+       5 x NA18943_100_s181.tsv
+       5 x NA18943_100_s2.tsv
+       5 x NA18943_100_s29.tsv
+       5 x NA18943_100_s38.tsv
+       5 x NA18943_100_s4.009.tsv
+       5 x NA18943_100_s4.tsv
+       5 x NA18943_100_s48.tsv
+       5 x NA18943_100_s58.tsv
+       5 x NA18943_100_s7.tsv
+       5 x NA18943_100_s84.tsv
+       5 x NA18943_100_s93.tsv
+       5 x NA18943_150_s102.tsv
+       5 x NA18943_150_s111.tsv
+       5 x NA18943_150_s12.tsv
+       5 x NA18943_150_s128.tsv
+       5 x NA18943_150_s138.tsv
+       5 x NA18943_150_s147.tsv
+       5 x NA18943_150_s154.tsv
+       5 x NA18943_150_s164.tsv
+       5 x NA18943_150_s173.tsv
+       5 x NA18943_150_s182.tsv
+       5 x NA18943_150_s21.002.tsv
+       5 x NA18943_150_s3.002.tsv
+       5 x NA18943_150_s39.001.tsv
+       5 x NA18943_150_s4.010.tsv
+       5 x NA18943_150_s40.tsv
+       5 x NA18943_150_s49.tsv
+       5 x NA18943_150_s59.tsv
+       5 x NA18943_150_s70.tsv
+       5 x NA18943_150_s85.tsv
+       5 x NA18943_150_s94.tsv
+  B/1/HG00096: HG00096.tsv: bytes differ
+  B/1/HG00111: HG00111.tsv: bytes differ
+  B/1/HG002: HG002.tsv: bytes differ
+  B/1/HG00276: HG00276.tsv: bytes differ
+  B/1/HG003: HG003.tsv: bytes differ
+  B/1/HG00337: HG00337.tsv: bytes differ
+  B/1/HG00373: HG00373.tsv: bytes differ
+  B/1/HG004: HG004.tsv: bytes differ
+  B/1/HG00421: HG00421.tsv: bytes differ
+  B/1/HG00423: HG00423.tsv: bytes differ
+  B/1/HG00436: HG00436.tsv: bytes differ
+  B/1/HG00463: HG00463.tsv: bytes differ
+  B/1/HG005: HG005.tsv: bytes differ
+  B/1/HG00589: HG00589.tsv: bytes differ
+  B/1/HG006: HG006.tsv: bytes differ
+  B/1/HG007: HG007.tsv: bytes differ
+  B/1/HG01086: HG01086.tsv: bytes differ
+  B/1/HG01094: HG01094.tsv: bytes differ
+  B/1/HG01108: HG01108.tsv: bytes differ
+  B/1/HG01190: HG01190.tsv: bytes differ
+  B/1/HG01680: HG01680.tsv: bytes differ
+  B/1/HG02373: HG02373.tsv: bytes differ
+  B/1/HG02657: HG02657.tsv: bytes differ
+  B/1/HG03225: HG03225.tsv: bytes differ
+  B/1/HG03246: HG03246.tsv: bytes differ
+  B/1/HG03259: HG03259.tsv: bytes differ
+  B/1/HG03619: HG03619.tsv: bytes differ
+  B/1/HG03643: HG03643.tsv: bytes differ
+  B/1/HG03703: HG03703.tsv: bytes differ
+  B/1/HG03780: HG03780.tsv: bytes differ
+  B/1/HG03781: HG03781.tsv: bytes differ
+  B/1/HG03882: HG03882.tsv: bytes differ
+  B/1/HG04206: HG04206.tsv: bytes differ
+  B/1/NA06989: NA06989.tsv: bytes differ
+  B/1/NA06991: NA06991.tsv: bytes differ
+  B/1/NA07000: NA07000.tsv: bytes differ
+  B/1/NA07019: NA07019.tsv: bytes differ
+  B/1/NA07029: NA07029.tsv: bytes differ
+  B/1/NA07055: NA07055.tsv: bytes differ
+  B/1/NA07056: NA07056.tsv: bytes differ
+  B/1/NA07348: NA07348.tsv: bytes differ
+  B/1/NA07357: NA07357.tsv: bytes differ
+  B/1/NA10831: NA10831.tsv: bytes differ
+  B/1/NA10847: NA10847.tsv: bytes differ
+  B/1/NA10851: NA10851.tsv: bytes differ
+  B/1/NA10854: NA10854.tsv: bytes differ
+  B/1/NA10855: NA10855.tsv: bytes differ
+  B/1/NA10860: NA10860.tsv: bytes differ
+  B/1/NA11832: NA11832.tsv: bytes differ
+  B/1/NA11839: NA11839.tsv: bytes differ
+  B/1/NA11993: NA11993.tsv: bytes differ
+  B/1/NA12003: NA12003.tsv: bytes differ
+  B/1/NA12006: NA12006.tsv: bytes differ
+  B/1/NA12145: NA12145.tsv: bytes differ
+  B/1/NA12154: NA12154.tsv: bytes differ
+  B/1/NA12156: NA12156.tsv: bytes differ
+  B/1/NA12717: NA12717.tsv: bytes differ
+  B/1/NA12813: NA12813.tsv: bytes differ
+  B/1/NA12873: NA12873.tsv: bytes differ
+  B/1/NA12878: NA12878.tsv: bytes differ
+  ... and 1667 more runs (not listed)
+
+counts that must be 0:
+  records with the No_call reason not_recorded, or with path not_recorded: not counted at this step (the key is not expected yet)
+  records with mismatch true in Structure_vote: not counted at this step (the key is not expected yet)
+  records whose Genotype is an empty text: 0
+  records where No_call is null with a null Genotype, or filled with a Genotype: not counted at this step (the key is not expected yet)
+
+path counts in the new build's records (runs per set and setting; then distinct files per set):
+  CNV_group = "cn2": runs [B1:68, B2:68, B3:68, B4:68, B5:68, B6:68, S1:205, S2:205, S3:205, S4:205, S5:205]; files [B:68, S:205]
+  CNV_group = "cn3": runs [B1:8, B2:8, B3:8, B4:8, B5:8, B6:8]; files [B:8]
+  CNV_group = "dup_exon9hyb": runs [B1:1, B2:1, B3:1, B4:1, B5:1, B6:1]; files [B:1]
+  CNV_group = "dup_star13intron1": runs [B1:2, B2:2, B3:2, B4:2, B5:2, B6:2]; files [B:2]
+  CNV_group = "dup_star68": runs [B1:1, B2:1, B3:1, B4:1, B5:1, B6:1]; files [B:1]
+  CNV_group = "exon9hyb": runs [B1:10, B2:10, B3:10, B4:10, B5:10, B6:10]; files [B:10]
+  CNV_group = "exon9hyb_exon9hyb": runs [B1:7, B2:7, B3:7, B4:7, B5:7, B6:7]; files [B:7]
+  CNV_group = "star5": runs [B1:11, B2:11, B3:11, B4:11, B5:11, B6:11]; files [B:11]
+  CNV_group = "star5_star5": runs [B1:1, B2:1, B3:1, B4:1, B5:1, B6:1]; files [B:1]
+  CNV_group = "star5_star68": runs [B1:1, B2:1, B3:1, B4:1, B5:1, B6:1]; files [B:1]
+  CNV_group = "star68": runs [B1:4, B2:4, B3:4, B4:4, B5:4, B6:4]; files [B:4]
+  CNV_group = null: runs [B1:3, B2:3, B3:3, B4:3, B5:3, B6:3]; files [B:3]
+  Call_info = "fuzzy_match(score=5.7)": runs [B1:1, B2:1, B3:1, B4:1, B6:1]; files [B:1]
+  Call_info = "more_than_one_match": runs [B1:6, B2:5, B3:6, B4:5, B5:6, B6:6, S1:26, S2:26, S3:26, S4:26, S5:26]; files [B:6, S:26]
+  Call_info = "no_match": runs [B5:1]; files [B:1]
+  Call_info = "pick_common_allele": runs [B1:12, B2:12, B3:12, B4:12, B5:12, B6:12, S1:10, S2:10, S3:10, S4:10, S5:10]; files [B:12, S:10]
+  Call_info = "unique_match": runs [B1:77, B2:78, B3:77, B4:78, B5:77, B6:77, S1:166, S2:166, S3:166, S4:166, S5:166]; files [B:78, S:166]
+  Call_info = "unique_star": runs [B1:18, B2:18, B3:18, B4:18, B5:18, B6:18, S1:3, S2:3, S3:3, S4:3, S5:3]; files [B:18, S:3]
+  Call_info = null: runs [B1:3, B2:3, B3:3, B4:3, B5:3, B6:3]; files [B:3]
+  Filter = "Allele_mismatch_rate_75pct": runs [S4:1]; files [S:1]
+  Filter = "Allele_mismatch_rate_83pct": runs [S4:1]; files [S:1]
+  Filter = "Fuzzy_match": runs [B1:1, B2:1, B3:1, B4:1, B6:1]; files [B:1]
+  Filter = "More_than_one_possible_genotype": runs [B1:3, B2:3, B3:3, B4:3, B5:5, B6:3, S1:6, S2:6, S3:6, S4:6, S5:13]; files [B:5, S:13]
+  Filter = "Multimapper_depleted": runs [B1:2, B2:2, B3:2, B4:2, B5:2, B6:2]; files [B:2]
+  Filter = "Not_assigned_to_haplotypes": runs [B1:1, B3:1, B5:1, B6:1]; files [B:1]
+  Filter = "PASS": runs [B1:107, B2:108, B3:107, B4:106, B5:105, B6:107, S1:199, S2:199, S3:199, S4:197, S5:192]; files [B:108, S:199]
+  Filter = "Spacer_CN_inconsistent": runs [B4:2]; files [B:2]
+  Filter = null: runs [B1:3, B2:3, B3:3, B4:3, B5:4, B6:3]; files [B:4]
+  Genotype is null = False: runs [B1:114, B2:114, B3:114, B4:114, B5:113, B6:114, S1:205, S2:205, S3:205, S4:205, S5:205]; files [B:114, S:205]
+  Genotype is null = True: runs [B1:3, B2:3, B3:3, B4:3, B5:4, B6:3]; files [B:4]
+
+RESULT: FAILED: 1727 runs differ

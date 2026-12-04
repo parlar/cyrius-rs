@@ -1,0 +1,82 @@
+comparison: old = /home/parlar_ai/cyrius-research/six-trust/out/old, new = /home/parlar_ai/cyrius-research/six-trust/out/b08_posterior_cutoff_0_9
+expected stamps: old "ecbba88", new "ecbba88-dirty"; expected new keys: none
+sets ['B', 'S'], settings ['1', '2', '3', '4', '5', '6'], part of S: /home/parlar_ai/dev/cyrius-rs-trust/experiments/six-trust/files_S_part.txt
+binaries (SHA-256): old b62fa9e915e5dce3 (BCyrius 1.0.5 (ecbba88)), new 5ecdbaa6f9f67e16 (BCyrius 1.0.5 (ecbba88-dirty))
+
+runs compared: 1727 (the plan gives 1727); identical: 1715; differing: 12
+runs where both builds end with an exit status other than 0: 0
+
+differing runs (set/setting/name, then what differs):
+  distinct files that differ: 2 (B 2, S 0, T 0)
+      12 x key CNV_consensus
+       6 x key Spacer_CN
+       6 x key Uncallable_target_sites
+       6 x key Total_CN
+       6 x key Variants_called
+       6 x key CNV_group
+       6 x key Genotype
+       6 x key Filter
+       6 x key Confidence
+       6 x key Confidence_label
+       6 x key Raw_star_allele
+       6 x key Call_info
+       6 x key Exon9_CN
+       6 x key d67_snp_call
+       6 x key d67_snp_raw
+       6 x key Variant_raw_count
+       6 x NA19007.tsv
+       1 x key Kmer_validation
+       1 x key Candidate_ranking
+       1 x standard output differs
+  B/1/HG006: key Spacer_CN: old null, new 4; key CNV_consensus: differs
+  B/1/NA19007: key Uncallable_target_sites: differs; key Total_CN: old null, new 4; key Variants_called: differs; key CNV_group: old null, new "cn2"; key Genotype: old null, new "*1/*1"; key Filter: old null, new "PASS"; key Confidence: differs; key Confidence_label: differs; key Raw_star_allele: differs; key Call_info: old null, new "unique_match"; key Exon9_CN: differs; key CNV_consensus: differs
+  B/2/HG006: key Spacer_CN: old null, new 4; key CNV_consensus: differs
+  B/2/NA19007: key Uncallable_target_sites: differs; key Total_CN: old null, new 4; key Variants_called: differs; key CNV_group: old null, new "cn2"; key Genotype: old null, new "*1/*1"; key Filter: old null, new "PASS"; key Confidence: differs; key Confidence_label: differs; key Raw_star_allele: differs; key Call_info: old null, new "unique_match"; key Exon9_CN: differs; key CNV_consensus: differs
+  B/3/HG006: key Spacer_CN: old null, new 4; key CNV_consensus: differs
+  B/3/NA19007: key Uncallable_target_sites: differs; key Total_CN: old null, new 4; key Variants_called: differs; key CNV_group: old null, new "cn2"; key Genotype: old null, new "*1/*1"; key Filter: old null, new "PASS"; key Confidence: differs; key Confidence_label: differs; key Raw_star_allele: differs; key Call_info: old null, new "unique_match"; key Exon9_CN: differs; key CNV_consensus: differs
+  B/4/HG006: key Spacer_CN: old null, new 4; key CNV_consensus: differs
+  B/4/NA19007: key Uncallable_target_sites: differs; key Total_CN: old null, new 4; key Variants_called: differs; key CNV_group: old null, new "cn2"; key Genotype: old null, new "*1/*1"; key Filter: old null, new "PASS"; key Confidence: differs; key Confidence_label: differs; key Raw_star_allele: differs; key Call_info: old null, new "unique_match"; key Exon9_CN: differs; key CNV_consensus: differs
+  B/5/HG006: key Spacer_CN: old null, new 4; key CNV_consensus: differs
+  B/5/NA19007: standard output differs; key Uncallable_target_sites: differs; key Total_CN: old null, new 4; key Variants_called: differs; key CNV_group: old null, new "cn2"; key Genotype: old null, new "*1/*1"; key Filter: old null, new "PASS"; key Confidence: differs; key Confidence_label: differs; key Raw_star_allele: differs; key Call_info: old null, new "unique_match"; key Exon9_CN: differs
+  B/6/HG006: key Spacer_CN: old null, new 4; key CNV_consensus: differs
+  B/6/NA19007: key Uncallable_target_sites: differs; key Total_CN: old null, new 4; key Variants_called: differs; key CNV_group: old null, new "cn2"; key Genotype: old null, new "*1/*1"; key Filter: old null, new "PASS"; key Confidence: differs; key Confidence_label: differs; key Raw_star_allele: differs; key Call_info: old null, new "unique_match"; key Exon9_CN: differs; key CNV_consensus: differs
+
+counts that must be 0:
+  records with the No_call reason not_recorded, or with path not_recorded: not counted at this step (the key is not expected yet)
+  records with mismatch true in Structure_vote: not counted at this step (the key is not expected yet)
+  records whose Genotype is an empty text: 0
+  records where No_call is null with a null Genotype, or filled with a Genotype: not counted at this step (the key is not expected yet)
+
+path counts in the new build's records (runs per set and setting; then distinct files per set):
+  CNV_group = "cn2": runs [B1:69, B2:69, B3:69, B4:69, B5:69, B6:69, S1:205, S2:205, S3:205, S4:205, S5:205]; files [B:69, S:205]
+  CNV_group = "cn3": runs [B1:8, B2:8, B3:8, B4:8, B5:8, B6:8]; files [B:8]
+  CNV_group = "dup_exon9hyb": runs [B1:1, B2:1, B3:1, B4:1, B5:1, B6:1]; files [B:1]
+  CNV_group = "dup_star13intron1": runs [B1:2, B2:2, B3:2, B4:2, B5:2, B6:2]; files [B:2]
+  CNV_group = "dup_star68": runs [B1:1, B2:1, B3:1, B4:1, B5:1, B6:1]; files [B:1]
+  CNV_group = "exon9hyb": runs [B1:10, B2:10, B3:10, B4:10, B5:10, B6:10]; files [B:10]
+  CNV_group = "exon9hyb_exon9hyb": runs [B1:7, B2:7, B3:7, B4:7, B5:7, B6:7]; files [B:7]
+  CNV_group = "star5": runs [B1:11, B2:11, B3:11, B4:11, B5:11, B6:11]; files [B:11]
+  CNV_group = "star5_star5": runs [B1:1, B2:1, B3:1, B4:1, B5:1, B6:1]; files [B:1]
+  CNV_group = "star5_star68": runs [B1:1, B2:1, B3:1, B4:1, B5:1, B6:1]; files [B:1]
+  CNV_group = "star68": runs [B1:4, B2:4, B3:4, B4:4, B5:4, B6:4]; files [B:4]
+  CNV_group = null: runs [B1:2, B2:2, B3:2, B4:2, B5:2, B6:2]; files [B:2]
+  Call_info = "fuzzy_match(score=5.7)": runs [B1:1, B2:1, B3:1, B4:1, B6:1]; files [B:1]
+  Call_info = "more_than_one_match": runs [B1:6, B2:5, B3:6, B4:5, B5:6, B6:6, S1:26, S2:26, S3:26, S4:26, S5:26]; files [B:6, S:26]
+  Call_info = "no_match": runs [B5:1]; files [B:1]
+  Call_info = "pick_common_allele": runs [B1:12, B2:12, B3:12, B4:12, B5:12, B6:12, S1:10, S2:10, S3:10, S4:10, S5:10]; files [B:12, S:10]
+  Call_info = "unique_match": runs [B1:78, B2:79, B3:78, B4:79, B5:78, B6:78, S1:166, S2:166, S3:166, S4:166, S5:166]; files [B:79, S:166]
+  Call_info = "unique_star": runs [B1:18, B2:18, B3:18, B4:18, B5:18, B6:18, S1:3, S2:3, S3:3, S4:3, S5:3]; files [B:18, S:3]
+  Call_info = null: runs [B1:2, B2:2, B3:2, B4:2, B5:2, B6:2]; files [B:2]
+  Filter = "Allele_mismatch_rate_75pct": runs [S4:1]; files [S:1]
+  Filter = "Allele_mismatch_rate_83pct": runs [S4:1]; files [S:1]
+  Filter = "Fuzzy_match": runs [B1:1, B2:1, B3:1, B4:1, B6:1]; files [B:1]
+  Filter = "More_than_one_possible_genotype": runs [B1:3, B2:3, B3:3, B4:3, B5:5, B6:3, S1:6, S2:6, S3:6, S4:6, S5:13]; files [B:5, S:13]
+  Filter = "Multimapper_depleted": runs [B1:2, B2:2, B3:2, B4:2, B5:2, B6:2]; files [B:2]
+  Filter = "Not_assigned_to_haplotypes": runs [B1:1, B3:1, B5:1, B6:1]; files [B:1]
+  Filter = "PASS": runs [B1:108, B2:109, B3:108, B4:107, B5:106, B6:108, S1:199, S2:199, S3:199, S4:197, S5:192]; files [B:109, S:199]
+  Filter = "Spacer_CN_inconsistent": runs [B4:2]; files [B:2]
+  Filter = null: runs [B1:2, B2:2, B3:2, B4:2, B5:3, B6:2]; files [B:3]
+  Genotype is null = False: runs [B1:115, B2:115, B3:115, B4:115, B5:114, B6:115, S1:205, S2:205, S3:205, S4:205, S5:205]; files [B:115, S:205]
+  Genotype is null = True: runs [B1:2, B2:2, B3:2, B4:2, B5:3, B6:2]; files [B:3]
+
+RESULT: FAILED: 12 runs differ

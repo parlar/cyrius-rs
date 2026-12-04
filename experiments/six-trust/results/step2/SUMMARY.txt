@@ -1,0 +1,23 @@
+step 2, common part, started 2026-12-04 02:11:58; workers 36
+control 1, one binary run twice: exit status 0 (must be 0). runs compared: 10952 (the plan gives 10952); identical: 10952; differing: 0. runs where both builds end with an exit status other than 0: 0
+self-check, a wrong expected stamp: exit status 1 (must be 1)
+self-check, a wrong list of expected keys: exit status 1 (must be 1)
+common part done 2026-12-04 05:39:19
+rest started 2026-12-04 05:39:20; workers 36; part of S: none, all of S; runs in one comparison: 10952; the rules for the hashes of the 15 builds hold
+control 2, a second build of the base commit: exit status 0 (must be 0). runs compared: 10952 (the plan gives 10952); identical: 10952; differing: 0. runs where both builds end with an exit status other than 0: 0
+control 3, a build with a changed comment: exit status 0 (must be 0). runs compared: 10952 (the plan gives 10952); identical: 10952; differing: 0. runs where both builds end with an exit status other than 0: 0
+broken build b01_key_dropped: caught by 2167 of 2167 files (every file: yes). runs compared: 10952 (the plan gives 10952); identical: 0; differing: 10952. RESULT: FAILED: 10952 runs differ
+broken build b02_key_added_at_end: caught by 2167 of 2167 files (every file: yes). runs compared: 10952 (the plan gives 10952); identical: 0; differing: 10952. RESULT: FAILED: 10952 runs differ
+rest stopped by hand after b02 (2026-12-04 12:39:46) and started again under amendment 1 (plan 9591b21, code 3e592d1): b03..b12 on B and the part of S in experiments/six-trust/files_S_part.txt (205 files); runs in one comparison: 1727; files in setting 1: 322
+broken build b03_key_added_before_flags: caught by 322 of 322 files (every file: yes). runs compared: 1727 (the plan gives 1727); identical: 0; differing: 1727. RESULT: FAILED: 1727 runs differ
+broken build b04_two_keys_swapped: caught by 322 of 322 files (every file: yes). runs compared: 1727 (the plan gives 1727); identical: 0; differing: 1727. RESULT: FAILED: 1727 runs differ
+broken build b05_tsv_column_changed: caught by 322 of 322 files (every file: yes). runs compared: 1727 (the plan gives 1727); identical: 0; differing: 1727. RESULT: FAILED: 1727 runs differ
+broken build b06_confidence_3_decimals: caught by 322 of 322 files (every file: yes). runs compared: 1727 (the plan gives 1727); identical: 0; differing: 1727. RESULT: FAILED: 1727 runs differ
+broken build b07_flag_value_changed: caught by 322 of 322 files (every file: yes). runs compared: 1727 (the plan gives 1727); identical: 0; differing: 1727. RESULT: FAILED: 1727 runs differ
+broken build b08_posterior_cutoff_0_9: caught by 2 of 322 files (every file: no). runs compared: 1727 (the plan gives 1727); identical: 1715; differing: 12. RESULT: FAILED: 12 runs differ
+broken build b09_retry_off: NOT CAUGHT, no file differs. runs compared: 1727 (the plan gives 1727); identical: 1727; differing: 0
+broken build b10_retry_keeps_last: NOT CAUGHT, no file differs. runs compared: 1727 (the plan gives 1727); identical: 1727; differing: 0
+broken build b11_filter_forced_pass: caught by 24 of 322 files (every file: no). runs compared: 1727 (the plan gives 1727); identical: 1657; differing: 70. RESULT: FAILED: 70 runs differ
+broken build b12_haplotypes_reversed: caught by 300 of 322 files (every file: no). runs compared: 1727 (the plan gives 1727); identical: 134; differing: 1593. RESULT: FAILED: 1593 runs differ
+the rules for the hashes of the builds, checked again at the end: exit status 0 (must be 0)
+rest done 2026-12-04 14:32:34; the output folders of step 2 are deleted unless a line above says NOT deleted

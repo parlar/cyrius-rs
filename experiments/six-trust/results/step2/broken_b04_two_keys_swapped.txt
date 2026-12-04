@@ -1,0 +1,113 @@
+comparison: old = /home/parlar_ai/cyrius-research/six-trust/out/old, new = /home/parlar_ai/cyrius-research/six-trust/out/b04_two_keys_swapped
+expected stamps: old "ecbba88", new "ecbba88-dirty"; expected new keys: none
+sets ['B', 'S'], settings ['1', '2', '3', '4', '5', '6'], part of S: /home/parlar_ai/dev/cyrius-rs-trust/experiments/six-trust/files_S_part.txt
+binaries (SHA-256): old b62fa9e915e5dce3 (BCyrius 1.0.5 (ecbba88)), new ddd31a2da5fdbeb4 (BCyrius 1.0.5 (ecbba88-dirty))
+
+runs compared: 1727 (the plan gives 1727); identical: 0; differing: 1727
+runs where both builds end with an exit status other than 0: 0
+
+differing runs (set/setting/name, then what differs):
+  distinct files that differ: 322 (B 117, S 205, T 0)
+    1727 x key list
+    1727 x the existing keys are in another order
+  B/1/HG00096: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/HG00111: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/HG002: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/HG00276: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/HG003: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/HG00337: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/HG00373: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/HG004: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/HG00421: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/HG00423: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/HG00436: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/HG00463: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/HG005: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/HG00589: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/HG006: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/HG007: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/HG01086: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/HG01094: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/HG01108: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/HG01190: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/HG01680: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/HG02373: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/HG02657: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/HG03225: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/HG03246: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/HG03259: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/HG03619: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/HG03643: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/HG03703: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/HG03780: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/HG03781: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/HG03882: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/HG04206: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/NA06989: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/NA06991: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/NA07000: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/NA07019: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/NA07029: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/NA07055: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/NA07056: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/NA07348: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/NA07357: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/NA10831: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/NA10847: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/NA10851: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/NA10854: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/NA10855: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/NA10860: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/NA11832: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/NA11839: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/NA11993: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/NA12003: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/NA12006: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/NA12145: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/NA12154: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/NA12156: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/NA12717: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/NA12813: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/NA12873: key list: the keys are in another order or place; the existing keys are in another order
+  B/1/NA12878: key list: the keys are in another order or place; the existing keys are in another order
+  ... and 1667 more runs (not listed)
+
+counts that must be 0:
+  records with the No_call reason not_recorded, or with path not_recorded: not counted at this step (the key is not expected yet)
+  records with mismatch true in Structure_vote: not counted at this step (the key is not expected yet)
+  records whose Genotype is an empty text: 0
+  records where No_call is null with a null Genotype, or filled with a Genotype: not counted at this step (the key is not expected yet)
+
+path counts in the new build's records (runs per set and setting; then distinct files per set):
+  CNV_group = "cn2": runs [B1:68, B2:68, B3:68, B4:68, B5:68, B6:68, S1:205, S2:205, S3:205, S4:205, S5:205]; files [B:68, S:205]
+  CNV_group = "cn3": runs [B1:8, B2:8, B3:8, B4:8, B5:8, B6:8]; files [B:8]
+  CNV_group = "dup_exon9hyb": runs [B1:1, B2:1, B3:1, B4:1, B5:1, B6:1]; files [B:1]
+  CNV_group = "dup_star13intron1": runs [B1:2, B2:2, B3:2, B4:2, B5:2, B6:2]; files [B:2]
+  CNV_group = "dup_star68": runs [B1:1, B2:1, B3:1, B4:1, B5:1, B6:1]; files [B:1]
+  CNV_group = "exon9hyb": runs [B1:10, B2:10, B3:10, B4:10, B5:10, B6:10]; files [B:10]
+  CNV_group = "exon9hyb_exon9hyb": runs [B1:7, B2:7, B3:7, B4:7, B5:7, B6:7]; files [B:7]
+  CNV_group = "star5": runs [B1:11, B2:11, B3:11, B4:11, B5:11, B6:11]; files [B:11]
+  CNV_group = "star5_star5": runs [B1:1, B2:1, B3:1, B4:1, B5:1, B6:1]; files [B:1]
+  CNV_group = "star5_star68": runs [B1:1, B2:1, B3:1, B4:1, B5:1, B6:1]; files [B:1]
+  CNV_group = "star68": runs [B1:4, B2:4, B3:4, B4:4, B5:4, B6:4]; files [B:4]
+  CNV_group = null: runs [B1:3, B2:3, B3:3, B4:3, B5:3, B6:3]; files [B:3]
+  Call_info = "fuzzy_match(score=5.7)": runs [B1:1, B2:1, B3:1, B4:1, B6:1]; files [B:1]
+  Call_info = "more_than_one_match": runs [B1:6, B2:5, B3:6, B4:5, B5:6, B6:6, S1:26, S2:26, S3:26, S4:26, S5:26]; files [B:6, S:26]
+  Call_info = "no_match": runs [B5:1]; files [B:1]
+  Call_info = "pick_common_allele": runs [B1:12, B2:12, B3:12, B4:12, B5:12, B6:12, S1:10, S2:10, S3:10, S4:10, S5:10]; files [B:12, S:10]
+  Call_info = "unique_match": runs [B1:77, B2:78, B3:77, B4:78, B5:77, B6:77, S1:166, S2:166, S3:166, S4:166, S5:166]; files [B:78, S:166]
+  Call_info = "unique_star": runs [B1:18, B2:18, B3:18, B4:18, B5:18, B6:18, S1:3, S2:3, S3:3, S4:3, S5:3]; files [B:18, S:3]
+  Call_info = null: runs [B1:3, B2:3, B3:3, B4:3, B5:3, B6:3]; files [B:3]
+  Filter = "Allele_mismatch_rate_75pct": runs [S4:1]; files [S:1]
+  Filter = "Allele_mismatch_rate_83pct": runs [S4:1]; files [S:1]
+  Filter = "Fuzzy_match": runs [B1:1, B2:1, B3:1, B4:1, B6:1]; files [B:1]
+  Filter = "More_than_one_possible_genotype": runs [B1:3, B2:3, B3:3, B4:3, B5:5, B6:3, S1:6, S2:6, S3:6, S4:6, S5:13]; files [B:5, S:13]
+  Filter = "Multimapper_depleted": runs [B1:2, B2:2, B3:2, B4:2, B5:2, B6:2]; files [B:2]
+  Filter = "Not_assigned_to_haplotypes": runs [B1:1, B3:1, B5:1, B6:1]; files [B:1]
+  Filter = "PASS": runs [B1:107, B2:108, B3:107, B4:106, B5:105, B6:107, S1:199, S2:199, S3:199, S4:197, S5:192]; files [B:108, S:199]
+  Filter = "Spacer_CN_inconsistent": runs [B4:2]; files [B:2]
+  Filter = null: runs [B1:3, B2:3, B3:3, B4:3, B5:4, B6:3]; files [B:4]
+  Genotype is null = False: runs [B1:114, B2:114, B3:114, B4:114, B5:113, B6:114, S1:205, S2:205, S3:205, S4:205, S5:205]; files [B:114, S:205]
+  Genotype is null = True: runs [B1:3, B2:3, B3:3, B4:3, B5:4, B6:3]; files [B:4]
+
+RESULT: FAILED: 1727 runs differ

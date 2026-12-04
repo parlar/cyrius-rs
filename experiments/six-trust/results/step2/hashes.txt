@@ -1,0 +1,18 @@
+b01_key_dropped              ecbba88-dirty    87f77abc86543052  rustc 1.95.0-nightly (6efa357bf 2026-02-08)  b01_key_dropped.json
+b02_key_added_at_end         ecbba88-dirty    36a82991d3dee946  rustc 1.95.0-nightly (6efa357bf 2026-02-08)  b02_key_added_at_end.json
+b03_key_added_before_flags   ecbba88-dirty    ff442ca1c350b425  rustc 1.95.0-nightly (6efa357bf 2026-02-08)  b03_key_added_before_flags.json
+b04_two_keys_swapped         ecbba88-dirty    ddd31a2da5fdbeb4  rustc 1.95.0-nightly (6efa357bf 2026-02-08)  b04_two_keys_swapped.json
+b05_tsv_column_changed       ecbba88-dirty    db94fbb5cd76e458  rustc 1.95.0-nightly (6efa357bf 2026-02-08)  b05_tsv_column_changed.json
+b06_confidence_3_decimals    ecbba88-dirty    e850ca670cf73fd7  rustc 1.95.0-nightly (6efa357bf 2026-02-08)  b06_confidence_3_decimals.json
+b07_flag_value_changed       ecbba88-dirty    b8842e08efeb27f2  rustc 1.95.0-nightly (6efa357bf 2026-02-08)  b07_flag_value_changed.json
+b08_posterior_cutoff_0_9     ecbba88-dirty    5ecdbaa6f9f67e16  rustc 1.95.0-nightly (6efa357bf 2026-02-08)  b08_posterior_cutoff_0_9.json
+b09_retry_off                ecbba88-dirty    3869bca662914e0a  rustc 1.95.0-nightly (6efa357bf 2026-02-08)  b09_retry_off.json
+b10_retry_keeps_last         ecbba88-dirty    e45426b0c817b768  rustc 1.95.0-nightly (6efa357bf 2026-02-08)  b10_retry_keeps_last.json
+b11_filter_forced_pass       ecbba88-dirty    b5d92de3dcdcb5db  rustc 1.95.0-nightly (6efa357bf 2026-02-08)  b11_filter_forced_pass.json
+b12_haplotypes_reversed      ecbba88-dirty    6fc0840c6e3cc355  rustc 1.95.0-nightly (6efa357bf 2026-02-08)  b12_haplotypes_reversed.json
+c_comment                    ecbba88-dirty    b1f5208bdbd74b1b  rustc 1.95.0-nightly (6efa357bf 2026-02-08)  c_comment.json
+item6_part1                  a67913a          76de3ace02c483b2  rustc 1.95.0-nightly (6efa357bf 2026-02-08)  
+old                          ecbba88          b62fa9e915e5dce3  rustc 1.95.0-nightly (6efa357bf 2026-02-08)  
+old2                         ecbba88          597c9bd53b9148b8  rustc 1.95.0-nightly (6efa357bf 2026-02-08)  
+two builds of one commit, old and old2: the binaries are different files (written down only)
+16 builds, 13 with a change; the rules for the hashes hold
