@@ -27,6 +27,65 @@ pub struct CnCall {
     pub depth_value: f64,
 }
 
+/// Which test of a copy-number mixture kept its best state from being called.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GmmGate {
+    PosteriorBelowCutoff,
+    TailPBelowCutoff,
+    Underflow,
+}
+
+impl GmmGate {
+    /// The text written to the JSON.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            GmmGate::PosteriorBelowCutoff => "posterior_below_cutoff",
+            GmmGate::TailPBelowCutoff => "tail_p_below_cutoff",
+            GmmGate::Underflow => "underflow",
+        }
+    }
+}
+
+/// One state of a copy-number mixture, as written to `CN_evidence`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GmmStateEvidence {
+    pub cn: usize,
+    pub mu: f64,
+    pub sd: f64,
+    pub prior: f64,
+    /// `None` on underflow.
+    pub posterior: Option<f64>,
+}
+
+/// What one copy-number mixture saw for one depth value (`Gmm::posteriors`).
+/// It is written to the output. No call reads it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GmmEvidence {
+    /// The number written as `Total_CN_raw` or `Spacer_CN_raw`.
+    pub raw_value: f64,
+    /// The number the mixture sees: `(depth / 2) / shift`, not rounded.
+    pub scaled_value: f64,
+    pub value_shift: f64,
+    /// Copies of the two constants of the mixture step.
+    pub posterior_cutoff: f64,
+    pub p_value_cutoff: f64,
+    /// `None` on underflow, like the two fields after it.
+    pub best_state: Option<usize>,
+    pub best_posterior: Option<f64>,
+    pub best_tail_p: Option<f64>,
+    /// `None` when the best state is called.
+    pub gate: Option<GmmGate>,
+    /// Every state of the mixture, in order.
+    pub states: Vec<GmmStateEvidence>,
+}
+
+/// The two mixtures of one sample: total copy number and spacer copy number.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CnEvidence {
+    pub total: GmmEvidence,
+    pub spacer: GmmEvidence,
+}
+
 /// Normalized depth result
 #[derive(Debug, Clone)]
 pub struct NormalizedDepth {
@@ -177,6 +236,12 @@ pub struct D6Call {
     pub uncallable_target_sites: Option<Vec<String>>,
     /// `Candidate_ranking` JSON (only with --candidate-ranking).
     pub candidate_ranking: Option<serde_json::Value>,
+    /// What the two copy-number mixtures saw (`CN_evidence`). `None` when the
+    /// run ended before the mixtures ran.
+    pub cn_evidence: Option<CnEvidence>,
+    /// True when the mixture gave no total copy number and the caller took the
+    /// rounded raw value in its place.
+    pub high_cn_low_confidence: bool,
 }
 
 impl D6Call {
@@ -210,6 +275,8 @@ impl D6Call {
             rep7_mapq0_fraction: None,
             uncallable_target_sites: None,
             candidate_ranking: None,
+            cn_evidence: None,
+            high_cn_low_confidence: false,
         }
     }
 }

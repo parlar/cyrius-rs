@@ -326,6 +326,8 @@ Known limits of this handling:
 - The masked candidate set is not capped. With many uncallable sites it can list thousands of alternatives (measured on the tables: 70 of 140 sites unknown gives 378 diplotypes in the 2-copy table and 729 in the 3-copy one). In every measured run with many holes, the copy-number step refused the sample first.
 - A resolver, phase or cn2-rule pick from a masked set is kept but reads `Unknown_sites_resolved`, never `PASS` (NA21105), unless an earlier filter applies (`LowQ_high_CN`). Later checks (`Multimapper_depleted`, the spacer and consistency checks) can replace it, as they do `Fuzzy_match`. The pick itself is not validated.
 
+**`CN_evidence`** (JSON): what the two copy-number mixtures saw, one block for the total copy number and one for the spacer. Each block lists all 11 states with their mean, standard deviation, prior and posterior, names the best state, and says in `gate` which test kept it from being called (`posterior_below_cutoff`, `tail_p_below_cutoff`, `underflow`, or `null` for a call). `cn_source` says where the total copy number came from: the mixture (`gmm`), the rounded raw value (`rounded_raw_value`), or nowhere (`no_call`). The key is `null` when the run ended before the mixtures ran. The standard deviations and the priors of the mixture are set by hand, so these posteriors rank the states under that model. They are not calibrated probabilities.
+
 One further JSON field reports evidence that the call does not use:
 
 - **`Phase_pairs_truncated`**: whether `Phase_pairs` is the complete list. It has three states, and `null` is not `false`:

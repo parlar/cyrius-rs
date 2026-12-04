@@ -324,6 +324,68 @@ fn phase_pairs_json(pairs: Option<&[PairEvidence]>) -> serde_json::Value {
     }
 }
 
+/// One block of `CN_evidence`: what one copy-number mixture saw. `cn_source`
+/// is written in the block of the total only.
+fn gmm_evidence_json(e: &GmmEvidence, cn_source: Option<&str>) -> serde_json::Value {
+    let mut block = serde_json::Map::new();
+    block.insert("raw_value".to_string(), serde_json::json!(e.raw_value));
+    block.insert("scaled_value".to_string(), serde_json::json!(e.scaled_value));
+    block.insert("value_shift".to_string(), serde_json::json!(e.value_shift));
+    block.insert("posterior_cutoff".to_string(), serde_json::json!(e.posterior_cutoff));
+    block.insert("p_value_cutoff".to_string(), serde_json::json!(e.p_value_cutoff));
+    block.insert("best_state".to_string(), serde_json::json!(e.best_state));
+    block.insert("best_posterior".to_string(), serde_json::json!(e.best_posterior));
+    block.insert("best_tail_p".to_string(), serde_json::json!(e.best_tail_p));
+    block.insert("gate".to_string(), serde_json::json!(e.gate.map(GmmGate::as_str)));
+    if let Some(source) = cn_source {
+        block.insert("cn_source".to_string(), serde_json::json!(source));
+    }
+    let states: Vec<serde_json::Value> = e
+        .states
+        .iter()
+        .map(|s| {
+            serde_json::json!({
+                "cn": s.cn,
+                "mu": s.mu,
+                "sd": s.sd,
+                "prior": s.prior,
+                "posterior": s.posterior,
+            })
+        })
+        .collect();
+    block.insert("states".to_string(), serde_json::Value::Array(states));
+    serde_json::Value::Object(block)
+}
+
+/// The JSON `CN_evidence`: null when the run ended before the two mixtures
+/// ran, else one block for the total copy number and one for the spacer.
+/// `cn_source` says where the total came from: the mixture (`gmm`), the
+/// rounded raw value (`rounded_raw_value`), or nowhere (`no_call`).
+fn cn_evidence_json(call: &D6Call) -> serde_json::Value {
+    let Some(evidence) = call.cn_evidence.as_ref() else {
+        return serde_json::Value::Null;
+    };
+    let cn_source = if call.high_cn_low_confidence {
+        "rounded_raw_value"
+    } else if evidence.total.gate.is_none() {
+        "gmm"
+    } else {
+        "no_call"
+    };
+    serde_json::json!({
+        "total": gmm_evidence_json(&evidence.total, Some(cn_source)),
+        "spacer": gmm_evidence_json(&evidence.spacer, None),
+    })
+}
+
+/// Adds the keys that write out what the caller already knows. They come
+/// after every existing key, always in this one order: `No_call`, `Repair`,
+/// `CN_evidence`, `Structure_vote`. Built so far: `CN_evidence`.
+fn insert_trust_keys(call_json: &mut serde_json::Value, call: &D6Call) {
+    let record = call_json.as_object_mut().expect("call_json is a JSON object");
+    record.insert("CN_evidence".to_string(), cn_evidence_json(call));
+}
+
 /// Whether a step that turned the `;`-joined call `before` into `after`
 /// narrowed it, i.e. left fewer options.
 fn narrows_call(before: &str, after: &str) -> bool {
@@ -473,6 +535,12 @@ fn d6_star_caller(
     let mut gmm_spacer = Gmm::new();
     gmm_spacer.set_gmm_par(&params.gmm_parameter, "spacer");
     let gcall_spacer = gmm_spacer.gmm_call(spacer_depth);
+    // What the two mixtures saw, for the output key `CN_evidence`. It is
+    // written out only: no step below reads it.
+    let cn_evidence = CnEvidence {
+        total: gmm_d67.posteriors(d67_depth),
+        spacer: gmm_spacer.posteriors(spacer_depth),
+    };
 
     let mut high_cn_low_confidence = false;
     let raw_cn_call = if gcall_d67.cn.is_none() && gcall_d67.depth_value > HIGH_CN_DEPTH_THRESHOLD {
@@ -533,6 +601,8 @@ fn d6_star_caller(
             log::error!("Cannot read allele counts: {}", e);
             return D6Call {
                 rep7_mapq0_fraction: normalized_depth.rep7_mapq0_fraction,
+                cn_evidence: Some(cn_evidence),
+                high_cn_low_confidence,
                 ..D6Call::no_call(normalized_depth.mad, normalized_depth.mediandepth)
             };
         }
@@ -587,6 +657,8 @@ fn d6_star_caller(
             resolved_by: None, phase_pairs: None, phase_pairs_truncated: None,
             rep7_mapq0_fraction: normalized_depth.rep7_mapq0_fraction,
             uncallable_target_sites: None,
+            cn_evidence: Some(cn_evidence),
+            high_cn_low_confidence,
         };
     }
 
@@ -796,6 +868,8 @@ fn d6_star_caller(
             resolved_by: None, phase_pairs: None, phase_pairs_truncated: None,
             rep7_mapq0_fraction: normalized_depth.rep7_mapq0_fraction,
             uncallable_target_sites: None,
+            cn_evidence: Some(cn_evidence),
+            high_cn_low_confidence,
         };
     }
 
@@ -922,6 +996,8 @@ fn d6_star_caller(
             log::error!("Cannot read haplotype evidence: {}", e);
             return D6Call {
                 rep7_mapq0_fraction: normalized_depth.rep7_mapq0_fraction,
+                cn_evidence: Some(cn_evidence),
+                high_cn_low_confidence,
                 ..D6Call::no_call(normalized_depth.mad, normalized_depth.mediandepth)
             };
         }
@@ -1230,6 +1306,8 @@ fn d6_star_caller(
         rep7_mapq0_fraction: normalized_depth.rep7_mapq0_fraction,
         uncallable_target_sites: Some(uncallable_target_sites),
         candidate_ranking,
+        cn_evidence: Some(cn_evidence),
+        high_cn_low_confidence,
     }
 }
 
@@ -1520,6 +1598,7 @@ fn main() {
             .expect("call_json is a JSON object")
             .insert("Evidence".to_string(), ev);
     }
+    insert_trust_keys(&mut call_json, &cyp2d6_call);
     json_map.insert(sample_id.clone(), call_json);
     let json_output = serde_json::to_string(&json_map).unwrap();
     write_file_or_exit(&out_json, &json_output);
@@ -1749,6 +1828,100 @@ mod tests {
             filter: Some("PASS".to_string()),
             ..D6Call::no_call(0.1, 33.0)
         }
+    }
+
+    fn one_mixture(gate: Option<GmmGate>) -> GmmEvidence {
+        let underflow = gate == Some(GmmGate::Underflow);
+        GmmEvidence {
+            raw_value: 4.062,
+            scaled_value: 2.031,
+            value_shift: 0.985,
+            posterior_cutoff: 0.95,
+            p_value_cutoff: 0.001,
+            best_state: (!underflow).then_some(4),
+            best_posterior: (!underflow).then_some(0.75),
+            best_tail_p: (!underflow).then_some(0.25),
+            gate,
+            states: vec![
+                GmmStateEvidence { cn: 0, mu: 0.0, sd: 0.032, prior: 0.5, posterior: (!underflow).then_some(0.25) },
+                GmmStateEvidence { cn: 1, mu: 0.5, sd: 0.04, prior: 0.5, posterior: (!underflow).then_some(0.75) },
+            ],
+        }
+    }
+
+    fn call_with_mixtures(total_gate: Option<GmmGate>, high: bool) -> D6Call {
+        D6Call {
+            cn_evidence: Some(CnEvidence { total: one_mixture(total_gate), spacer: one_mixture(None) }),
+            high_cn_low_confidence: high,
+            ..pass_call()
+        }
+    }
+
+    #[test]
+    fn cn_evidence_is_null_when_the_mixtures_did_not_run() {
+        assert_eq!(cn_evidence_json(&D6Call::no_call(0.0, 0.0)), serde_json::Value::Null);
+    }
+
+    #[test]
+    fn cn_evidence_has_its_fields_in_the_order_of_the_design_page() {
+        let j = cn_evidence_json(&call_with_mixtures(None, false));
+        let keys = |v: &serde_json::Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+        assert_eq!(keys(&j), ["total", "spacer"]);
+        assert_eq!(
+            keys(&j["total"]),
+            ["raw_value", "scaled_value", "value_shift", "posterior_cutoff", "p_value_cutoff", "best_state",
+             "best_posterior", "best_tail_p", "gate", "cn_source", "states"]
+        );
+        assert_eq!(
+            keys(&j["spacer"]),
+            ["raw_value", "scaled_value", "value_shift", "posterior_cutoff", "p_value_cutoff", "best_state",
+             "best_posterior", "best_tail_p", "gate", "states"]
+        );
+        assert_eq!(keys(&j["total"]["states"][0]), ["cn", "mu", "sd", "prior", "posterior"]);
+        assert_eq!(
+            serde_json::to_string(&j["spacer"]).unwrap(),
+            "{\"raw_value\":4.062,\"scaled_value\":2.031,\"value_shift\":0.985,\"posterior_cutoff\":0.95,\
+\"p_value_cutoff\":0.001,\"best_state\":4,\"best_posterior\":0.75,\"best_tail_p\":0.25,\"gate\":null,\
+\"states\":[{\"cn\":0,\"mu\":0.0,\"sd\":0.032,\"prior\":0.5,\"posterior\":0.25},\
+{\"cn\":1,\"mu\":0.5,\"sd\":0.04,\"prior\":0.5,\"posterior\":0.75}]}"
+        );
+    }
+
+    #[test]
+    fn cn_source_names_where_the_total_came_from() {
+        let source = |gate, high| cn_evidence_json(&call_with_mixtures(gate, high))["total"]["cn_source"].clone();
+        assert_eq!(source(None, false), "gmm");
+        assert_eq!(source(Some(GmmGate::PosteriorBelowCutoff), true), "rounded_raw_value");
+        assert_eq!(source(Some(GmmGate::TailPBelowCutoff), true), "rounded_raw_value");
+        assert_eq!(source(Some(GmmGate::PosteriorBelowCutoff), false), "no_call");
+        assert_eq!(source(Some(GmmGate::TailPBelowCutoff), false), "no_call");
+        assert_eq!(source(Some(GmmGate::Underflow), false), "no_call");
+    }
+
+    #[test]
+    fn the_gate_is_written_as_text_and_underflow_leaves_the_numbers_null() {
+        let j = cn_evidence_json(&call_with_mixtures(Some(GmmGate::Underflow), false));
+        assert_eq!(j["total"]["gate"], "underflow");
+        assert!(j["total"]["best_state"].is_null());
+        assert!(j["total"]["best_posterior"].is_null());
+        assert!(j["total"]["best_tail_p"].is_null());
+        assert!(j["total"]["states"].as_array().unwrap().iter().all(|s| s["posterior"].is_null()));
+        assert_eq!(j["spacer"]["gate"], serde_json::Value::Null);
+        let j = cn_evidence_json(&call_with_mixtures(Some(GmmGate::PosteriorBelowCutoff), false));
+        assert_eq!(j["total"]["gate"], "posterior_below_cutoff");
+        let j = cn_evidence_json(&call_with_mixtures(Some(GmmGate::TailPBelowCutoff), false));
+        assert_eq!(j["total"]["gate"], "tail_p_below_cutoff");
+    }
+
+    #[test]
+    fn the_trust_keys_come_after_every_existing_key() {
+        let mut record = serde_json::json!({"Coverage_MAD": 0.0, "Flags": {}, "Evidence": {}});
+        insert_trust_keys(&mut record, &call_with_mixtures(None, false));
+        let keys: Vec<&String> = record.as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["Coverage_MAD", "Flags", "Evidence", "CN_evidence"]);
+        let mut record = serde_json::json!({"Coverage_MAD": 0.0, "Flags": {}});
+        insert_trust_keys(&mut record, &D6Call::no_call(0.0, 0.0));
+        assert_eq!(serde_json::to_string(&record).unwrap(), "{\"Coverage_MAD\":0.0,\"Flags\":{},\"CN_evidence\":null}");
     }
 
     fn misfit_evidence() -> serde_json::Value {

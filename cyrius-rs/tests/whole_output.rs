@@ -11,7 +11,8 @@
 //! Two kinds of expected values, kept apart:
 //! - written by hand before the first run: the asserts marked "by hand";
 //! - pinned from a run of the unchanged caller of commit `ecbba88`: `RECORD`, and the lines marked
-//!   "pinned". They are a record of what the caller gives, not truth.
+//!   "pinned". They are a record of what the caller gives, not truth. Keys added by the six trust items
+//!   are pinned from the first run of the work branch that adds them, and say so where they are pinned.
 //!
 //! With `WHOLE_OUTPUT_KEEP_DIR=<folder>` the test leaves a copy of the good BAM and its index there, as
 //! `item5.bam` and `item5.bam.bai`.
@@ -147,6 +148,38 @@ const RECORD: &[(&str, &str)] = &[
         r#""changepoint_hybrid":false,"het_check":false,"spacer_cn_check":false,"consistency_check":false,"#,
         r#""hmm_cnv":false,"clip_evidence":false,"d7_depth":false,"kmer_validation":false,"#,
         r#""candidate_ranking":false,"evidence_table":false,"zone_filter":false}"#,
+    )),
+    // Pinned from the first run of the work branch with item 6, part 1 (not from ecbba88, which has no such key).
+    ("CN_evidence", concat!(
+        r#"{"total":{"raw_value":4.062,"scaled_value":2.031064260825496,"value_shift":0.985,"#,
+        r#""posterior_cutoff":0.95,"p_value_cutoff":0.001,"best_state":4,"best_posterior":0.9999998809194666,"#,
+        r#""best_tail_p":0.34743840429486006,"gate":null,"cn_source":"gmm","states":[{"cn":0,"mu":0.0,"#,
+        r#""sd":0.032,"prior":0.001,"posterior":0.0},{"cn":1,"mu":0.5,"sd":0.03959797974644667,"prior":0.001,"#,
+        r#""posterior":0.0},{"cn":2,"mu":1.0,"sd":0.056,"prior":0.005,"posterior":2.3609080280959203e-76},"#,
+        r#"{"cn":3,"mu":1.5,"sd":0.06858571279792898,"prior":0.07,"posterior":1.0574115978313548e-14},{"cn":4,"#,
+        r#""mu":2.0,"sd":0.07919595949289333,"prior":0.79,"posterior":0.9999998809194666},{"cn":5,"mu":2.5,"#,
+        r#""sd":0.08854377448471464,"prior":0.12,"posterior":1.190805228723693e-7},{"cn":6,"mu":3.0,"#,
+        r#""sd":0.09699484522385712,"prior":0.01,"posterior":2.3896440786604902e-24},{"cn":7,"mu":3.5,"#,
+        r#""sd":0.10476640682967035,"prior":0.0007500000000000007,"posterior":1.5861391543536009e-46},{"cn":8,"#,
+        r#""mu":4.0,"sd":0.112,"prior":0.0007500000000000007,"posterior":5.639465048784673e-71},{"cn":9,"#,
+        r#""mu":4.5,"sd":0.11879393923933998,"prior":0.0007500000000000007,"posterior":1.0927878184904493e-97},"#,
+        r#"{"cn":10,"mu":5.0,"sd":0.12521980673998823,"prior":0.0007500000000000007,"#,
+        r#""posterior":5.5159258197169576e-126}]},"spacer":{"raw_value":2.028,"scaled_value":1.0141955667488334,"#,
+        r#""value_shift":0.985,"posterior_cutoff":0.95,"p_value_cutoff":0.001,"best_state":2,"#,
+        r#""best_posterior":0.999999999464198,"best_tail_p":0.41356132921414945,"gate":null,"states":[{"cn":0,"#,
+        r#""mu":0.0,"sd":0.032,"prior":0.001,"posterior":1.8090607964495541e-221},{"cn":1,"mu":0.5,"#,
+        r#""sd":0.04596194077712559,"prior":0.01,"posterior":1.1054917461710146e-29},{"cn":2,"mu":1.0,"#,
+        r#""sd":0.065,"prior":0.87,"posterior":0.999999999464198},{"cn":3,"mu":1.505,"sd":0.07960841664045329,"#,
+        r#""prior":0.1,"posterior":5.358020082424711e-10},{"cn":4,"mu":2.01,"sd":0.09192388155425119,"#,
+        r#""prior":0.01,"posterior":2.7390914447351243e-28},{"cn":5,"mu":2.5149999999999997,"#,
+        r#""sd":0.10277402395547233,"prior":0.001,"posterior":3.681493388991031e-50},{"cn":6,"#,
+        r#""mu":3.0199999999999996,"sd":0.11258330249197702,"prior":0.001,"posterior":8.057612365079482e-73},"#,
+        r#"{"cn":7,"mu":3.5249999999999995,"sd":0.1216038650701531,"prior":0.0017500000000000016,"#,
+        r#""posterior":2.9419140146657968e-96},{"cn":8,"mu":4.029999999999999,"sd":0.13,"#,
+        r#""prior":0.0017500000000000016,"posterior":1.4147239024243406e-120},{"cn":9,"mu":4.534999999999999,"#,
+        r#""sd":0.13788582233137675,"prior":0.0017500000000000016,"posterior":2.5600725838292567e-145},{"cn":10,"#,
+        r#""mu":5.039999999999999,"sd":0.14534441853748634,"prior":0.0017500000000000016,"#,
+        r#""posterior":2.3389115235715465e-170}]}}"#,
     )),
 ];
 
@@ -532,6 +565,9 @@ fn reads_of_the_reference_give_star1_star1_pass_and_the_whole_pinned_output() {
             assert_eq!(first, "0", "{name} reads {text}");
         }
     }
+    // By hand (item 6 of the design page): the copy-number evidence names the called states.
+    assert_eq!(rec["CN_evidence"]["total"]["best_state"], 4, "best state of the total copy number");
+    assert_eq!(rec["CN_evidence"]["spacer"]["best_state"], 2, "best state of the spacer");
     assert_eq!(keys(&rec), pinned_keys(), "the key list");
     assert_eq!(run.tsv, TSV, "the TSV");
 
