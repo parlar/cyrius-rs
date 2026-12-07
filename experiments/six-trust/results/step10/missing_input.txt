@@ -1,0 +1,9 @@
+exit status for a missing input file, checked by hand on 2026-12-07 (plan section 6)
+command: <binary> -i /tmp/does_not_exist_x.bam -o <folder> --id x
+binary old: BCyrius 1.0.5 (ecbba88); sha256 b62fa9e915e5dce3
+binary item6: BCyrius 1.0.5 (14ea024); sha256 f945c96a538b1844
+old exit status: 0; new (item6) exit status: 0
+x.json old vs new: identical; content: {}
+x.tsv old vs new: identical; lines: 1 (header only)
+log line (new): ERROR cyrius_rs] Input file for sample x does not exist.
+RESULT: both write {} and the same header-only TSV, and both exit with 0

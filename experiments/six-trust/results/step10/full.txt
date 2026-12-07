@@ -1,0 +1,63 @@
+comparison: old = /home/parlar_ai/cyrius-research/six-trust/out/f10_old, new = /home/parlar_ai/cyrius-research/six-trust/out/f10_new
+expected stamps: old "ecbba88", new "14ea024"; expected new keys: ['No_call', 'Repair', 'CN_evidence', 'Structure_vote']
+sets ['B', 'S', 'T'], settings ['1', '2', '3', '4', '5', '6']
+binaries (SHA-256): old b62fa9e915e5dce3 (BCyrius 1.0.5 (ecbba88)), new f945c96a538b1844 (BCyrius 1.0.5 (14ea024))
+
+runs compared: 10958 (the plan gives 10958); identical: 10958; differing: 0
+runs where both builds end with an exit status other than 0: 0
+
+counts that must be 0:
+  records with the No_call reason not_recorded, or with path not_recorded: 0
+  records with mismatch true in Structure_vote: 0
+  records whose Genotype is an empty text: 0
+  records where No_call is null with a null Genotype, or filled with a Genotype: 0
+  records with a null Genotype seen by the No_call check: 19
+
+path counts in the new build's records (runs per set and setting; then distinct files per set):
+  CNV_group = "cn2": runs [B1:68, B2:68, B3:68, B4:68, B5:68, B6:68, S1:2050, S2:2050, S3:2050, S4:2050, S5:2050, T1:1, T2:1, T3:1, T4:1, T5:1, T6:1]; files [B:68, S:2050, T:1]
+  CNV_group = "cn3": runs [B1:8, B2:8, B3:8, B4:8, B5:8, B6:8]; files [B:8]
+  CNV_group = "dup_exon9hyb": runs [B1:1, B2:1, B3:1, B4:1, B5:1, B6:1]; files [B:1]
+  CNV_group = "dup_star13intron1": runs [B1:2, B2:2, B3:2, B4:2, B5:2, B6:2]; files [B:2]
+  CNV_group = "dup_star68": runs [B1:1, B2:1, B3:1, B4:1, B5:1, B6:1]; files [B:1]
+  CNV_group = "exon9hyb": runs [B1:10, B2:10, B3:10, B4:10, B5:10, B6:10]; files [B:10]
+  CNV_group = "exon9hyb_exon9hyb": runs [B1:7, B2:7, B3:7, B4:7, B5:7, B6:7]; files [B:7]
+  CNV_group = "star5": runs [B1:11, B2:11, B3:11, B4:11, B5:11, B6:11]; files [B:11]
+  CNV_group = "star5_star5": runs [B1:1, B2:1, B3:1, B4:1, B5:1, B6:1]; files [B:1]
+  CNV_group = "star5_star68": runs [B1:1, B2:1, B3:1, B4:1, B5:1, B6:1]; files [B:1]
+  CNV_group = "star68": runs [B1:4, B2:4, B3:4, B4:4, B5:4, B6:4]; files [B:4]
+  CNV_group = null: runs [B1:3, B2:3, B3:3, B4:3, B5:3, B6:3]; files [B:3]
+  CN_evidence cn_source = gmm: runs [B1:115, B2:115, B3:115, B4:115, B5:115, B6:115, S1:2050, S2:2050, S3:2050, S4:2050, S5:2050, T1:1, T2:1, T3:1, T4:1, T5:1, T6:1]; files [B:115, S:2050, T:1]
+  CN_evidence cn_source = no_call: runs [B1:2, B2:2, B3:2, B4:2, B5:2, B6:2]; files [B:2]
+  CN_evidence spacer gate = null: runs [B1:116, B2:116, B3:116, B4:116, B5:116, B6:116, S1:2050, S2:2050, S3:2050, S4:2050, S5:2050, T1:1, T2:1, T3:1, T4:1, T5:1, T6:1]; files [B:116, S:2050, T:1]
+  CN_evidence spacer gate = posterior_below_cutoff: runs [B1:1, B2:1, B3:1, B4:1, B5:1, B6:1]; files [B:1]
+  CN_evidence total gate = null: runs [B1:115, B2:115, B3:115, B4:115, B5:115, B6:115, S1:2050, S2:2050, S3:2050, S4:2050, S5:2050, T1:1, T2:1, T3:1, T4:1, T5:1, T6:1]; files [B:115, S:2050, T:1]
+  CN_evidence total gate = posterior_below_cutoff: runs [B1:1, B2:1, B3:1, B4:1, B5:1, B6:1]; files [B:1]
+  CN_evidence total gate = tail_p_below_cutoff: runs [B1:1, B2:1, B3:1, B4:1, B5:1, B6:1]; files [B:1]
+  Call_info = "fuzzy_match(score=5.7)": runs [B1:1, B2:1, B3:1, B4:1, B6:1]; files [B:1]
+  Call_info = "more_than_one_match": runs [B1:6, B2:5, B3:6, B4:5, B5:6, B6:6, S1:256, S2:256, S3:256, S4:256, S5:256]; files [B:6, S:256]
+  Call_info = "no_match": runs [B5:1]; files [B:1]
+  Call_info = "pick_common_allele": runs [B1:12, B2:12, B3:12, B4:12, B5:12, B6:12, S1:100, S2:100, S3:100, S4:100, S5:100]; files [B:12, S:100]
+  Call_info = "unique_match": runs [B1:77, B2:78, B3:77, B4:78, B5:77, B6:77, S1:1664, S2:1664, S3:1664, S4:1664, S5:1664, T1:1, T2:1, T3:1, T4:1, T5:1, T6:1]; files [B:78, S:1664, T:1]
+  Call_info = "unique_star": runs [B1:18, B2:18, B3:18, B4:18, B5:18, B6:18, S1:30, S2:30, S3:30, S4:30, S5:30]; files [B:18, S:30]
+  Call_info = null: runs [B1:3, B2:3, B3:3, B4:3, B5:3, B6:3]; files [B:3]
+  Filter = "Allele_mismatch_rate_75pct": runs [S4:10]; files [S:10]
+  Filter = "Allele_mismatch_rate_83pct": runs [S4:10]; files [S:10]
+  Filter = "Fuzzy_match": runs [B1:1, B2:1, B3:1, B4:1, B6:1]; files [B:1]
+  Filter = "More_than_one_possible_genotype": runs [B1:3, B2:3, B3:3, B4:3, B5:5, B6:3, S1:57, S2:57, S3:57, S4:57, S5:127]; files [B:5, S:127]
+  Filter = "Multimapper_depleted": runs [B1:2, B2:2, B3:2, B4:2, B5:2, B6:2]; files [B:2]
+  Filter = "Not_assigned_to_haplotypes": runs [B1:1, B3:1, B5:1, B6:1]; files [B:1]
+  Filter = "PASS": runs [B1:107, B2:108, B3:107, B4:106, B5:105, B6:107, S1:1993, S2:1993, S3:1993, S4:1973, S5:1923, T1:1, T2:1, T3:1, T4:1, T5:1, T6:1]; files [B:108, S:1993, T:1]
+  Filter = "Spacer_CN_inconsistent": runs [B4:2]; files [B:2]
+  Filter = null: runs [B1:3, B2:3, B3:3, B4:3, B5:4, B6:3]; files [B:4]
+  Genotype is null = False: runs [B1:114, B2:114, B3:114, B4:114, B5:113, B6:114, S1:2050, S2:2050, S3:2050, S4:2050, S5:2050, T1:1, T2:1, T3:1, T4:1, T5:1, T6:1]; files [B:114, S:2050, T:1]
+  Genotype is null = True: runs [B1:3, B2:3, B3:3, B4:3, B5:4, B6:3]; files [B:4]
+  No_call reason = (No_call is null): runs [B1:114, B2:114, B3:114, B4:114, B5:113, B6:114, S1:2050, S2:2050, S3:2050, S4:2050, S5:2050, T1:1, T2:1, T3:1, T4:1, T5:1, T6:1]; files [B:114, S:2050, T:1]
+  No_call reason = cnv_group_not_reportable: runs [B1:1, B2:1, B3:1, B4:1, B5:1, B6:1]; files [B:1]
+  No_call reason = no_star_allele_call: runs [B5:1]; files [B:1]
+  No_call reason = total_cn_not_called: runs [B1:2, B2:2, B3:2, B4:2, B5:2, B6:2]; files [B:2]
+  Repair is filled = False: runs [B1:117, B2:117, B3:117, B4:117, B5:117, B6:117, S1:2050, S2:2050, S3:2050, S4:2050, S5:2050, T1:1, T2:1, T3:1, T4:1, T5:1, T6:1]; files [B:117, S:2050, T:1]
+  Structure_vote = null: runs [B1:2, B2:2, B3:2, B4:2, B5:2, B6:2]; files [B:2]
+  Structure_vote tag_source = none: runs [B1:1, B2:1, B3:1, B4:1, B5:1, B6:1]; files [B:1]
+  Structure_vote tag_source = vote: runs [B1:114, B2:114, B3:114, B4:114, B5:114, B6:114, S1:2050, S2:2050, S3:2050, S4:2050, S5:2050, T1:1, T2:1, T3:1, T4:1, T5:1, T6:1]; files [B:114, S:2050, T:1]
+
+RESULT: no difference; every count that must be 0 is 0
