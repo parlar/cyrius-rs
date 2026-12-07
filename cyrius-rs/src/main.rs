@@ -9,7 +9,7 @@ use cyrius_rs::caller::call_variants::{
     get_allele_counts_var42128936, get_called_variants, reportable_cnvtag, uncallable_variants, update_var42128936,
     NOISY_VAR,
 };
-use cyrius_rs::caller::cnv_hybrid::get_cnvtag;
+use cyrius_rs::caller::cnv_hybrid::{get_cnvtag, vote_evidence};
 use cyrius_rs::caller::construct_star_table::{combination_table_for, get_hap_table};
 use cyrius_rs::caller::match_star_allele::match_star;
 use cyrius_rs::caller::phase_disambiguate::PairEvidence;
@@ -374,6 +374,52 @@ fn gmm_evidence_json(e: &GmmEvidence, cn_source: Option<&str>) -> serde_json::Va
 /// ran, else one block for the total copy number and one for the spacer.
 /// `cn_source` says where the total came from: the mixture (`gmm`), the
 /// rounded raw value (`rounded_raw_value`), or nowhere (`no_call`).
+/// The count fields of one zone, into `zone`. All are null when `tally` is `None` (the vote was not used).
+fn zone_tally_fields(zone: &mut serde_json::Map<String, serde_json::Value>, tally: Option<&ZoneTally>) {
+    use serde_json::json;
+    zone.insert("sites_with_call".into(), json!(tally.map(|t| t.sites_with_call)));
+    zone.insert("winner".into(), json!(tally.and_then(|t| t.winner).map(|w| w.0)));
+    zone.insert("winner_count".into(), json!(tally.and_then(|t| t.winner).map(|w| w.1)));
+    zone.insert("runner_up".into(), json!(tally.and_then(|t| t.runner_up).map(|r| r.0)));
+    zone.insert("runner_up_count".into(), json!(tally.and_then(|t| t.runner_up).map(|r| r.1)));
+    zone.insert("min_required".into(), json!(tally.map(|t| t.min_required)));
+}
+
+/// `Structure_vote`: what the structure vote saw (item 6 part 2). Null when the run ended before the vote.
+fn structure_vote_json(call: &D6Call) -> serde_json::Value {
+    use serde_json::{json, Map, Value};
+    let Some(sv) = call.structure_vote.as_ref() else {
+        return Value::Null;
+    };
+    let e = &sv.evidence;
+    let mut a = Map::new();
+    a.insert("route".into(), json!(e.a_route.as_str()));
+    zone_tally_fields(&mut a, e.a_tally.as_ref());
+    a.insert("value_used".into(), json!(sv.used.exon9_and_downstream));
+    let mut b = Map::new();
+    zone_tally_fields(&mut b, Some(&e.b_tally));
+    b.insert("filled_from_neighbor".into(), json!(e.b_filled_from_neighbor));
+    b.insert("value_used".into(), json!(sv.used.exon9_to_intron4));
+    let mut c = Map::new();
+    zone_tally_fields(&mut c, Some(&e.c_tally));
+    c.insert("filled_from_neighbor".into(), json!(e.c_filled_from_neighbor));
+    c.insert("value_used".into(), json!(sv.used.intron4_to_intron1));
+    let mut d = Map::new();
+    zone_tally_fields(&mut d, Some(&e.d_tally));
+    d.insert("sites_equal_total_minus_2".into(), json!(e.d_sites_equal_total_minus_2));
+    d.insert("loose_rule_used".into(), json!(e.d_loose_rule_used));
+    d.insert("value_used".into(), json!(sv.used.intron1_upstream));
+    json!({
+        "vote_tag": sv.vote_tag,
+        "tag_source": sv.tag_source.as_str(),
+        "mismatch": sv.mismatch,
+        "exon9_and_downstream": a,
+        "exon9_to_intron4": b,
+        "intron4_to_intron1": c,
+        "intron1_upstream": d,
+    })
+}
+
 fn cn_evidence_json(call: &D6Call) -> serde_json::Value {
     let Some(evidence) = call.cn_evidence.as_ref() else {
         return serde_json::Value::Null;
@@ -502,6 +548,7 @@ fn insert_trust_keys(call_json: &mut serde_json::Value, call: &D6Call) {
     record.insert("No_call".to_string(), no_call_json(call));
     record.insert("Repair".to_string(), repair_json(call));
     record.insert("CN_evidence".to_string(), cn_evidence_json(call));
+    record.insert("Structure_vote".to_string(), structure_vote_json(call));
 }
 
 /// Whether a step that turned the `;`-joined call `before` into `after`
@@ -800,6 +847,7 @@ fn d6_star_caller(
             high_cn_low_confidence,
             no_call_reason: Some(reason),
             repair: None,
+            structure_vote: None,
         };
     }
 
@@ -830,6 +878,10 @@ fn d6_star_caller(
         exon9gc_call_stringent,
         raw_cn_call.spacer_cn,
     );
+    // Item 6 part 2: the vote worked out again, with its counts and routes (`Structure_vote`).
+    let vote_evidence = vote_evidence(total_cn, &raw_d6_cn, &cn_call_snp, exon9gc_call_stringent, raw_cn_call.spacer_cn);
+    let vote_tag = cnvtag.clone();
+    let mut tag_source = if cnvtag.is_some() { TagSource::Vote } else { TagSource::None };
 
     // Format consensus string
     let consensus_str = format!(
@@ -874,6 +926,7 @@ fn d6_star_caller(
         );
         if let Some(ref tag) = suggested {
             log::info!("changepoint_hybrid: suggesting CNV tag '{}'", tag);
+            tag_source = TagSource::ChangepointHybrid;
         }
         suggested.or(cnvtag)
     } else {
@@ -906,6 +959,9 @@ fn d6_star_caller(
                 i, seg.start_idx, seg.end_idx, seg.cn, seg.n_valid, seg.mean_obs,
             );
         }
+        if hmm_tag.is_some() {
+            tag_source = TagSource::HmmCnv;
+        }
         match hmm_tag {
             Some(ref tag) => log::info!("hmm_cnv: suggesting CNV tag '{}'", tag),
             None => log::info!("hmm_cnv: segment pattern did not match any known CNV group"),
@@ -914,6 +970,15 @@ fn d6_star_caller(
     } else {
         cnvtag
     };
+
+    let mismatch = vote_evidence.differs_from(&consensus);
+    if mismatch {
+        log::warn!(
+            "Structure_vote: the zone values worked out again ({:?}) differ from the consensus the caller used ({:?})",
+            vote_evidence, consensus
+        );
+    }
+    let structure_vote = StructureVote { evidence: vote_evidence, used: consensus.clone(), vote_tag, tag_source, mismatch };
 
     // Feature: het_check — detect hemizygosity (zero het sites = deletion)
     if features.het_check {
@@ -1013,6 +1078,7 @@ fn d6_star_caller(
             high_cn_low_confidence,
             no_call_reason: Some(NoCallReason::CnvGroupNotReportable { tag: cnvtag.clone() }),
             repair: None,
+            structure_vote: Some(structure_vote),
         };
     }
 
@@ -1141,6 +1207,7 @@ fn d6_star_caller(
                 rep7_mapq0_fraction: normalized_depth.rep7_mapq0_fraction,
                 cn_evidence: Some(cn_evidence),
                 high_cn_low_confidence,
+                structure_vote: Some(structure_vote),
                 ..D6Call::no_call(
                     normalized_depth.mad,
                     normalized_depth.mediandepth,
@@ -1466,6 +1533,7 @@ fn d6_star_caller(
         high_cn_low_confidence,
         no_call_reason,
         repair: star_called.repair,
+        structure_vote: Some(structure_vote),
     }
 }
 
@@ -2056,6 +2124,42 @@ mod tests {
     }
 
     #[test]
+    fn structure_vote_json_writes_every_zone_and_nulls_the_unused_site_vote() {
+        assert_eq!(structure_vote_json(&D6Call::no_call(0.0, 0.0, NoCallReason::NoNormalizedDepth)), serde_json::Value::Null);
+        let sites: Vec<Option<u32>> = (0..117).map(|i| Some(if i < 40 || (60..74).contains(&i) { 3 } else { 2 })).collect();
+        let (vote_tag, used) = get_cnvtag(4, &[], &sites, None, Some(2));
+        let evidence = vote_evidence(4, &[], &sites, None, Some(2));
+        let mismatch = evidence.differs_from(&used);
+        let call = D6Call {
+            structure_vote: Some(StructureVote { evidence, used, vote_tag, tag_source: TagSource::HmmCnv, mismatch }),
+            ..D6Call::no_call(0.0, 0.0, NoCallReason::NoNormalizedDepth)
+        };
+        let json = structure_vote_json(&call);
+        let keys: Vec<&String> = json.as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["vote_tag", "tag_source", "mismatch", "exon9_and_downstream", "exon9_to_intron4", "intron4_to_intron1", "intron1_upstream"]);
+        assert_eq!(json["tag_source"], "hmm_cnv");
+        assert_eq!(json["exon9_to_intron4"]["value_used"], 3);
+        assert_eq!(json["intron1_upstream"]["value_used"], 2);
+        assert_eq!(json["mismatch"], false);
+        // By hand: zone B (sites 9 to 39) is all 3; zone C (40 to 73) has 20 sites of 2 and 14 of 3, so the two
+        // zones have different values and a writer that mixes them up fails here.
+        assert_eq!(
+            json["intron4_to_intron1"],
+            serde_json::json!({"sites_with_call": 34, "winner": 2, "winner_count": 20, "runner_up": 3,
+                "runner_up_count": 14, "min_required": 19, "filled_from_neighbor": false, "value_used": 2})
+        );
+        // The spacer copy number is known, so the site vote of zone A was not used: its fields are null.
+        assert_eq!(
+            json["exon9_and_downstream"],
+            serde_json::json!({"route": "total_minus_spacer", "sites_with_call": null, "winner": null, "winner_count": null,
+                "runner_up": null, "runner_up_count": null, "min_required": null, "value_used": 2})
+        );
+        let d_keys: Vec<&String> = json["intron1_upstream"].as_object().unwrap().keys().collect();
+        assert_eq!(d_keys, ["sites_with_call", "winner", "winner_count", "runner_up", "runner_up_count", "min_required",
+            "sites_equal_total_minus_2", "loose_rule_used", "value_used"]);
+    }
+
+    #[test]
     fn cn_source_names_where_the_total_came_from() {
         let source = |gate, high| cn_evidence_json(&call_with_mixtures(gate, high))["total"]["cn_source"].clone();
         assert_eq!(source(None, false), "gmm");
@@ -2086,12 +2190,12 @@ mod tests {
         let mut record = serde_json::json!({"Coverage_MAD": 0.0, "Flags": {}, "Evidence": {}});
         insert_trust_keys(&mut record, &call_with_mixtures(None, false));
         let keys: Vec<&String> = record.as_object().unwrap().keys().collect();
-        assert_eq!(keys, ["Coverage_MAD", "Flags", "Evidence", "No_call", "Repair", "CN_evidence"]);
+        assert_eq!(keys, ["Coverage_MAD", "Flags", "Evidence", "No_call", "Repair", "CN_evidence", "Structure_vote"]);
         let mut record = serde_json::json!({"Coverage_MAD": 0.0, "Flags": {}});
         insert_trust_keys(&mut record, &D6Call::no_call(0.0, 0.0, NoCallReason::NoNormalizedDepth));
         assert_eq!(
             serde_json::to_string(&record).unwrap(),
-            "{\"Coverage_MAD\":0.0,\"Flags\":{},\"No_call\":{\"reason\":\"no_normalized_depth\"},\"Repair\":null,\"CN_evidence\":null}"
+            "{\"Coverage_MAD\":0.0,\"Flags\":{},\"No_call\":{\"reason\":\"no_normalized_depth\"},\"Repair\":null,\"CN_evidence\":null,\"Structure_vote\":null}"
         );
     }
 

@@ -125,6 +125,112 @@ pub struct CnConsensus {
     pub intron1_upstream: Option<u32>,
 }
 
+/// The count behind one zone's vote (`Structure_vote`, item 6 part 2 of
+/// docs/design/2026-12-03-six-trust-items.md).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ZoneTally {
+    /// Sites of the zone with a copy-number call.
+    pub sites_with_call: usize,
+    /// The most common value and its count. On a tie the value seen first comes first, as in the vote.
+    pub winner: Option<(u32, usize)>,
+    /// The second value in that order and its count.
+    pub runner_up: Option<(u32, usize)>,
+    /// How many sites must agree for the zone to take the winner.
+    pub min_required: usize,
+}
+
+impl ZoneTally {
+    /// The zone value that the vote alone gives: the winner when enough sites agree.
+    pub fn decided(&self) -> Option<u32> {
+        self.winner.filter(|&(_, count)| count >= self.min_required).map(|(value, _)| value)
+    }
+}
+
+/// How zone A (`exon9_and_downstream`) got its value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZoneARoute {
+    TotalMinusSpacer,
+    TotalMinusSpacerReplacedByExon9gc,
+    SiteVote,
+    Exon9gcFallback,
+    None,
+}
+
+impl ZoneARoute {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ZoneARoute::TotalMinusSpacer => "total_minus_spacer",
+            ZoneARoute::TotalMinusSpacerReplacedByExon9gc => "total_minus_spacer_replaced_by_exon9gc",
+            ZoneARoute::SiteVote => "site_vote",
+            ZoneARoute::Exon9gcFallback => "exon9gc_fallback",
+            ZoneARoute::None => "none",
+        }
+    }
+}
+
+/// The zone vote worked out again, apart from `get_cnvtag` (`cnv_hybrid::vote_evidence`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VoteEvidence {
+    pub a_route: ZoneARoute,
+    /// `None` when the spacer copy number was known, so the site vote of zone A was not used.
+    pub a_tally: Option<ZoneTally>,
+    pub a_value: Option<u32>,
+    pub b_tally: ZoneTally,
+    pub b_filled_from_neighbor: bool,
+    pub b_value: Option<u32>,
+    pub c_tally: ZoneTally,
+    pub c_filled_from_neighbor: bool,
+    pub c_value: Option<u32>,
+    pub d_tally: ZoneTally,
+    /// `None` when the total copy number is below 2.
+    pub d_sites_equal_total_minus_2: Option<usize>,
+    pub d_loose_rule_used: bool,
+    pub d_value: Option<u32>,
+}
+
+impl VoteEvidence {
+    /// True when a zone value worked out here differs from the consensus the caller used.
+    pub fn differs_from(&self, used: &CnConsensus) -> bool {
+        self.a_value != used.exon9_and_downstream
+            || self.b_value != used.exon9_to_intron4
+            || self.c_value != used.intron4_to_intron1
+            || self.d_value != used.intron1_upstream
+    }
+}
+
+/// Where the CNV tag came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TagSource {
+    Vote,
+    ChangepointHybrid,
+    HmmCnv,
+    None,
+}
+
+impl TagSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TagSource::Vote => "vote",
+            TagSource::ChangepointHybrid => "changepoint_hybrid",
+            TagSource::HmmCnv => "hmm_cnv",
+            TagSource::None => "none",
+        }
+    }
+}
+
+/// What the structure vote saw (`Structure_vote`).
+#[derive(Debug, Clone)]
+pub struct StructureVote {
+    pub evidence: VoteEvidence,
+    /// The consensus that `get_cnvtag` returned: the zone values the caller used.
+    pub used: CnConsensus,
+    /// The tag that `get_cnvtag` returned.
+    pub vote_tag: Option<String>,
+    pub tag_source: TagSource,
+    /// `evidence.differs_from(&used)`; must never be true.
+    pub mismatch: bool,
+}
+
 /// Exon9 values passed to star allele matching
 #[derive(Debug, Clone, Copy)]
 pub struct Exon9Values {
@@ -304,6 +410,9 @@ pub struct D6Call {
     pub no_call_reason: Option<NoCallReason>,
     /// Set when the retry that adds one copy gave the call (`Repair`).
     pub repair: Option<RepairNote>,
+    /// What the structure vote saw (`Structure_vote`). `None` when the run
+    /// ended before the vote ran.
+    pub structure_vote: Option<StructureVote>,
 }
 
 impl D6Call {
@@ -342,6 +451,7 @@ impl D6Call {
             high_cn_low_confidence: false,
             no_call_reason: Some(reason),
             repair: None,
+            structure_vote: None,
         }
     }
 }

@@ -185,6 +185,13 @@ const RECORD: &[(&str, &str)] = &[
         r#""mu":5.039999999999999,"sd":0.14534441853748634,"prior":0.0017500000000000016,"#,
         r#""posterior":2.3389115235715465e-170}]}}"#,
     )),
+    ("Structure_vote", concat!(
+        r#"{"vote_tag":"cn2","tag_source":"vote","mismatch":false"#,
+        r#","exon9_and_downstream":{"route":"total_minus_spacer","sites_with_call":null,"winner":null,"winner_count":null,"runner_up":null,"runner_up_count":null,"min_required":null,"value_used":2}"#,
+        r#","exon9_to_intron4":{"sites_with_call":31,"winner":2,"winner_count":31,"runner_up":null,"runner_up_count":null,"min_required":18,"filled_from_neighbor":false,"value_used":2}"#,
+        r#","intron4_to_intron1":{"sites_with_call":34,"winner":2,"winner_count":34,"runner_up":null,"runner_up_count":null,"min_required":19,"filled_from_neighbor":false,"value_used":2}"#,
+        r#","intron1_upstream":{"sites_with_call":43,"winner":2,"winner_count":43,"runner_up":null,"runner_up_count":null,"min_required":25,"sites_equal_total_minus_2":43,"loose_rule_used":false,"value_used":2}}"#,
+    )),
 ];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -579,6 +586,13 @@ fn reads_of_the_reference_give_star1_star1_pass_and_the_whole_pinned_output() {
     assert_eq!(rec["CN_evidence"]["spacer"]["best_state"], 2, "best state of the spacer");
     // By hand (item 1): a call has no no-call reason.
     assert!(rec["No_call"].is_null(), "No_call is {}", rec["No_call"]);
+    // By hand (item 6 part 2): the tag came from the vote, and the vote worked out again agrees with it.
+    // Every site of a reference read set is called 2, so each zone counts all its sites: 31, 34 and 43.
+    assert_eq!(rec["Structure_vote"]["tag_source"], "vote");
+    assert_eq!(rec["Structure_vote"]["mismatch"], false);
+    for (zone, sites) in [("exon9_to_intron4", 31), ("intron4_to_intron1", 34), ("intron1_upstream", 43)] {
+        assert_eq!(rec["Structure_vote"][zone]["winner_count"], sites, "{zone}");
+    }
     assert_eq!(keys(&rec), pinned_keys(), "the key list");
     assert_eq!(run.tsv, TSV, "the TSV");
 
@@ -636,6 +650,10 @@ fn a_header_without_chr22_gives_no_call() {
     assert_eq!(rec["No_call"]["reason"], "cyp2d6_contig_not_in_header");
     assert_eq!(rec["No_call"]["contig"], "chr22");
     assert_eq!(rec["No_call"]["path"], "cnv_group_not_reportable");
+    // By hand: with a total copy number of 0 the vote gives no tag, and no fallback flag is on.
+    assert!(rec["Structure_vote"]["vote_tag"].is_null(), "vote_tag is {}", rec["Structure_vote"]["vote_tag"]);
+    assert_eq!(rec["Structure_vote"]["tag_source"], "none");
+    assert_eq!(rec["Structure_vote"]["mismatch"], false);
 }
 
 /// Item 4: each flag of the classes "log only" and "JSON block only" leaves the TSV as it is, and the JSON
