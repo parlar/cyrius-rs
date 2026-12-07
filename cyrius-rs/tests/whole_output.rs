@@ -488,9 +488,14 @@ fn run_caller(kind: Kind) -> Run {
         std::fs::copy(&bam, keep.join("item5.bam")).expect("keep the BAM");
         std::fs::copy(bam.with_extension("bam.bai"), keep.join("item5.bam.bai")).expect("keep the index");
     }
-    let out = dir.join("out");
+    run_binary(&bam, &dir.join("out"), &[])
+}
+
+/// Run the binary on `bam` with `flags`, writing to `out`, and return what it wrote.
+fn run_binary(bam: &Path, out: &Path, flags: &[&str]) -> Run {
     let output = Command::new(BIN)
         .args(["-i", bam.to_str().unwrap(), "-o", out.to_str().unwrap(), "--id", "s1"])
+        .args(flags)
         .output()
         .expect("spawn cyrius-rs");
     let log = String::from_utf8_lossy(&output.stderr);
@@ -631,4 +636,46 @@ fn a_header_without_chr22_gives_no_call() {
     assert_eq!(rec["No_call"]["reason"], "cyp2d6_contig_not_in_header");
     assert_eq!(rec["No_call"]["contig"], "chr22");
     assert_eq!(rec["No_call"]["path"], "cnv_group_not_reportable");
+}
+
+/// Item 4: each flag of the classes "log only" and "JSON block only" leaves the TSV as it is, and the JSON
+/// as it is apart from `Flags` and the flag's own block.
+#[test]
+fn log_only_and_json_block_flags_change_no_output_but_their_own() {
+    let dir = std::env::temp_dir().join(format!("cyrius_whole_output_flags_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("make the work folder");
+    let _work = WorkFolder(dir.clone());
+    let bam = make_bam(&dir, Kind::Good);
+    let base_run = run_binary(&bam, &dir.join("out_none"), &[]);
+    assert!(base_run.success, "exit status; the caller's log ends:\n{}", base_run.log_tail);
+    let base = record(&base_run);
+    // (flag, its field in Flags, the JSON block it fills or adds)
+    let cases: [(&str, &str, Option<&str>); 6] = [
+        ("--het-check", "het_check", None),
+        ("--clip-evidence", "clip_evidence", None),
+        ("--d7-depth", "d7_depth", None),
+        ("--kmer-validation", "kmer_validation", Some("Kmer_validation")),
+        ("--candidate-ranking", "candidate_ranking", Some("Candidate_ranking")),
+        ("--evidence-table", "evidence_table", Some("Evidence")),
+    ];
+    for (flag, field, block) in cases {
+        let run = run_binary(&bam, &dir.join(format!("out_{field}")), &[flag]);
+        assert!(run.success, "{flag}: exit status; the caller's log ends:\n{}", run.log_tail);
+        assert_eq!(run.tsv, base_run.tsv, "{flag}: the TSV");
+        let mut with = record(&run);
+        let mut without = base.clone();
+        // Flags differs in the flag's own field, and only there.
+        assert_eq!(without["Flags"][field], false, "{flag}: Flags.{field} without the flag");
+        assert_eq!(with["Flags"][field], true, "{flag}: Flags.{field} with the flag");
+        with["Flags"][field] = serde_json::json!(false);
+        assert_eq!(with["Flags"], without["Flags"], "{flag}: Flags apart from {field}");
+        if let Some(block) = block {
+            assert!(!with[block].is_null(), "{flag}: {block} is null with the flag");
+            assert!(without[block].is_null(), "{flag}: {block} is {} without the flag", without[block]);
+            with.as_object_mut().unwrap().remove(block);
+            without.as_object_mut().unwrap().remove(block);
+        }
+        assert_eq!(with, without, "{flag}: the JSON apart from Flags and {block:?}");
+    }
 }

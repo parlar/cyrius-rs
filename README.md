@@ -275,8 +275,8 @@ These flags add **independent observations** to the output or the log without mo
 |---|---|
 | `--het-check` | Logs D6/D7 hemizygosity (zero het sites), which detects `*5/*5`. Log only. |
 | `--kmer-validation` | Alignment-free paralog-dosage check (189 diagnostic 31-mers). Emits a `Kmer_validation` JSON block with AGREE/DISAGREE. |
-| `--clip-evidence` | Soft-clip cluster scan in the D6+D7+spacer region; flags candidate structural breakpoints. |
-| `--d7-depth` | Per-region CYP2D7 depth profile; logs elevation/depletion signals consistent with `*36` and `*13` hybrids. |
+| `--clip-evidence` | Soft-clip cluster scan in the D6+D7+spacer region; writes candidate structural breakpoints to the log. Log only. |
+| `--d7-depth` | Per-region CYP2D7 depth profile; logs elevation/depletion signals consistent with `*36` and `*13` hybrids. Log only. |
 | `--candidate-ranking` | Adds `Candidate_ranking` (output only, uncalibrated). See the [spec](docs/superpowers/specs/2026-11-05-candidate-ranking-design.md). |
 | `--evidence-table` | Adds `Evidence`: measured against predicted per zone (output only; changes no call). Only the upstream zone (sites 74-116) is judged, and only on plain 4-copy calls. See the [spec](docs/superpowers/specs/2026-11-12-evidence-table-design.md). |
 

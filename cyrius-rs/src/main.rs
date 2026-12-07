@@ -96,67 +96,67 @@ struct Cli {
     #[arg(long = "print", help = "Print results on screen")]
     print: bool,
 
-    #[arg(long = "strand-bias-all", help = "Apply strand bias filtering to all variant sites")]
+    #[arg(long = "strand-bias-all", help = "[CAN CHANGE GENOTYPE OR FILTER] Apply strand bias filtering to all variant sites")]
     strand_bias_all: bool,
 
     #[arg(
         long = "fuzzy-match",
-        help = "Use fuzzy matching when exact star allele lookup fails (default; kept for compatibility)",
+        help = "[NO EFFECT] Fuzzy matching is on by default; --no-fuzzy-match turns it off. Kept so old command lines work",
         conflicts_with = "no_fuzzy_match"
     )]
     // Accepted so existing command lines keep working; fuzzy matching is on
     // unless --no-fuzzy-match is given, so `feature_flags` ignores this value.
     fuzzy_match: bool,
 
-    #[arg(long = "no-fuzzy-match", help = "Turn off fuzzy matching when exact star allele lookup fails")]
+    #[arg(long = "no-fuzzy-match", help = "[CAN CHANGE GENOTYPE OR FILTER] Turn off fuzzy matching when exact star allele lookup fails")]
     no_fuzzy_match: bool,
 
     #[arg(
         long = "phase-disambiguate",
-        help = "Use physical phasing to disambiguate multiple-match diplotypes (default; kept for compatibility)",
+        help = "[NO EFFECT] Physical phasing of multiple-match diplotypes is on by default; --no-phase-disambiguate turns it off. Kept so old command lines work",
         conflicts_with = "no_phase_disambiguate"
     )]
     // Accepted so existing command lines keep working; phasing is on unless
     // --no-phase-disambiguate is given, so `feature_flags` ignores this value.
     phase_disambiguate: bool,
 
-    #[arg(long = "no-phase-disambiguate", help = "Turn off physical phasing of multiple-match diplotypes")]
+    #[arg(long = "no-phase-disambiguate", help = "[CAN CHANGE GENOTYPE OR FILTER] Turn off physical phasing of multiple-match diplotypes")]
     no_phase_disambiguate: bool,
 
-    #[arg(long = "phase-readpair", help = "Use read-pair (mate-pair) phasing for longer-range disambiguation")]
+    #[arg(long = "phase-readpair", help = "[CAN CHANGE GENOTYPE OR FILTER] Use read-pair (mate-pair) phasing for longer-range disambiguation")]
     phase_readpair: bool,
 
-    #[arg(long = "changepoint-hybrid", help = "Use paralog ratio changepoint detection for hybrid identification")]
+    #[arg(long = "changepoint-hybrid", help = "[CAN CHANGE GENOTYPE OR FILTER] Use paralog ratio changepoint detection for hybrid identification")]
     changepoint_hybrid: bool,
 
-    #[arg(long = "het-check", help = "[DIAGNOSTIC, log-only] report *5/*5 hemizygosity in the log; never changes the call")]
+    #[arg(long = "het-check", help = "[LOG ONLY] Report *5/*5 hemizygosity (no heterozygous sites) in the log; changes no output file")]
     het_check: bool,
 
-    #[arg(long = "spacer-cn-check", help = "Flag calls as uncertain when spacer CN is inconsistent with CNV group")]
+    #[arg(long = "spacer-cn-check", help = "[CAN CHANGE GENOTYPE OR FILTER] Flag calls as uncertain when spacer CN is inconsistent with CNV group")]
     spacer_cn_check: bool,
 
-    #[arg(long = "consistency-check", help = "Run post-hoc consistency checks (conversion map, mismatch rate, allele balance)")]
+    #[arg(long = "consistency-check", help = "[CAN CHANGE GENOTYPE OR FILTER] Run post-hoc consistency checks (conversion map, mismatch rate, allele balance)")]
     consistency_check: bool,
 
-    #[arg(long = "hmm-cnv", help = "Use HMM-based CNV segmentation as fallback when consensus fails")]
+    #[arg(long = "hmm-cnv", help = "[CAN CHANGE GENOTYPE OR FILTER] Use HMM-based CNV segmentation as fallback when consensus fails")]
     hmm_cnv: bool,
 
-    #[arg(long = "clip-evidence", help = "Detect soft-clip clusters as structural breakpoint evidence")]
+    #[arg(long = "clip-evidence", help = "[LOG ONLY] Write soft-clip clusters (candidate structural breakpoints) to the log; changes no output file")]
     clip_evidence: bool,
 
-    #[arg(long = "d7-depth", help = "Compute CYP2D7 sub-region depth profile for hybrid confirmation")]
+    #[arg(long = "d7-depth", help = "[LOG ONLY] Write a CYP2D7 sub-region depth profile (signals that fit *36 and *13 hybrids) to the log; changes no output file")]
     d7_depth: bool,
 
-    #[arg(long = "kmer-validation", help = "Use alignment-free k-mer paralog ratio validation")]
+    #[arg(long = "kmer-validation", help = "[JSON BLOCK ONLY] Fill the Kmer_validation block of the JSON with an alignment-free k-mer paralog ratio check; changes no call")]
     kmer_validation: bool,
 
-    #[arg(long = "candidate-ranking", help = "Add Candidate_ranking to the JSON: ranked genotypes in the call's CNV group, a site-wise decomposition and decision provenance (output only; uncalibrated)")]
+    #[arg(long = "candidate-ranking", help = "[JSON BLOCK ONLY] Add Candidate_ranking to the JSON: ranked genotypes in the call's CNV group, a site-wise decomposition and decision provenance (output only; uncalibrated)")]
     candidate_ranking: bool,
 
-    #[arg(long = "evidence-table", help = "Add an Evidence block to the JSON: measured against predicted per zone; only the upstream zone is judged, on plain 4-copy calls (output only; changes no call)")]
+    #[arg(long = "evidence-table", help = "[JSON BLOCK ONLY] Add an Evidence block to the JSON: measured against predicted per zone; only the upstream zone is judged, on plain 4-copy calls (output only; changes no call)")]
     evidence_table: bool,
 
-    #[arg(long = "zone-filter", help = "Opt-in: compute the Evidence block and replace Filter PASS with Upstream_zone_misfit when the judged upstream zone does not fit (genotype unchanged)")]
+    #[arg(long = "zone-filter", help = "[CAN CHANGE GENOTYPE OR FILTER] Compute the Evidence block and replace Filter PASS with Upstream_zone_misfit when the judged upstream zone does not fit (genotype unchanged)")]
     zone_filter: bool,
 }
 
@@ -181,6 +181,19 @@ fn feature_flags(cli: &Cli) -> FeatureFlags {
         evidence_table: cli.evidence_table,
         zone_filter: cli.zone_filter,
     }
+}
+
+/// One log line for each given flag that has no effect, naming the flag that does (item 4 of
+/// docs/design/2026-12-03-six-trust-items.md). The flags stay so old command lines keep working.
+fn no_effect_flag_notes(cli: &Cli) -> Vec<&'static str> {
+    let mut notes = Vec::new();
+    if cli.fuzzy_match {
+        notes.push("--fuzzy-match has no effect: fuzzy matching is on by default; --no-fuzzy-match turns it off");
+    }
+    if cli.phase_disambiguate {
+        notes.push("--phase-disambiguate has no effect: phasing is on by default; --no-phase-disambiguate turns it off");
+    }
+    notes
 }
 
 /// Every `FeatureFlags` field name -> its effective value, as a JSON object.
@@ -1515,6 +1528,9 @@ fn main() {
 
     // Prepare data (after existence check, with the BAM half of ##idx##)
     log::info!("Starting {} v{}", TOOL_NAME, TOOL_VERSION);
+    for note in no_effect_flag_notes(&cli) {
+        log::info!("{note}");
+    }
     let (call_parameters, header_contigs) =
         prepare_resource(&cli.genome, &bam_name, index_name.as_deref());
 
@@ -2446,6 +2462,61 @@ mod tests {
         assert!(narrows_call("*1/*2;*1/*3;*2/*3", "*1/*3;*1/*2"));
         // The resolver reorders a near-tie it keeps whole; that is not narrowing.
         assert!(!narrows_call("*1/*21;*2/*21", "*2/*21;*1/*21"));
+    }
+
+    /// Item 4: the class of each feature flag. The names to check are read from the command-line
+    /// definition, so a new flag without a class fails here.
+    const FLAG_CLASSES: &[(&str, &[&str])] = &[
+        ("[NO EFFECT] ", &["fuzzy-match", "phase-disambiguate"]),
+        ("[LOG ONLY] ", &["het-check", "clip-evidence", "d7-depth"]),
+        ("[JSON BLOCK ONLY] ", &["kmer-validation", "candidate-ranking", "evidence-table"]),
+        ("[CAN CHANGE GENOTYPE OR FILTER] ", &[
+            "strand-bias-all", "no-fuzzy-match", "no-phase-disambiguate", "phase-readpair",
+            "changepoint-hybrid", "hmm-cnv", "spacer-cn-check", "consistency-check", "zone-filter",
+        ]),
+    ];
+    /// Options that are not feature flags: they name files, the sample, threads or extra output files.
+    const NOT_FEATURE_FLAGS: &[&str] = &[
+        "input", "genome", "outDir", "id", "threads", "countFilePath", "reference",
+        "population-info", "haplotype-info", "print", "help", "version",
+    ];
+
+    #[test]
+    fn every_feature_flag_has_a_class_and_its_help_text_starts_with_it() {
+        use clap::CommandFactory;
+        let command = Cli::command();
+        let mut seen = 0;
+        for arg in command.get_arguments() {
+            let long = arg.get_long().unwrap_or_else(|| panic!("{} has no long name", arg.get_id()));
+            if NOT_FEATURE_FLAGS.contains(&long) {
+                continue;
+            }
+            let class = FLAG_CLASSES
+                .iter()
+                .find(|(_, flags)| flags.contains(&long))
+                .map(|(class, _)| *class)
+                .unwrap_or_else(|| panic!("--{long} has no class in FLAG_CLASSES"));
+            let help = arg.get_help().map(|h| h.to_string()).unwrap_or_default();
+            assert!(help.starts_with(class), "the help text of --{long} does not start with {class:?}: {help:?}");
+            seen += 1;
+        }
+        let in_table: usize = FLAG_CLASSES.iter().map(|(_, flags)| flags.len()).sum();
+        assert_eq!(seen, in_table, "the class table names a flag the command line does not have");
+        assert_eq!(seen, 17);
+    }
+
+    #[test]
+    fn a_no_effect_flag_gives_one_log_line_naming_the_flag_that_works() {
+        assert_eq!(no_effect_flag_notes(&parse(&[]).unwrap()), Vec::<&str>::new());
+        assert_eq!(no_effect_flag_notes(&parse(&["--no-fuzzy-match"]).unwrap()), Vec::<&str>::new());
+        assert_eq!(no_effect_flag_notes(&parse(&["--no-phase-disambiguate"]).unwrap()), Vec::<&str>::new());
+        let fuzzy = no_effect_flag_notes(&parse(&["--fuzzy-match"]).unwrap());
+        assert_eq!(fuzzy.len(), 1);
+        assert!(fuzzy[0].starts_with("--fuzzy-match has no effect") && fuzzy[0].contains("--no-fuzzy-match"));
+        let phase = no_effect_flag_notes(&parse(&["--phase-disambiguate"]).unwrap());
+        assert_eq!(phase.len(), 1);
+        assert!(phase[0].starts_with("--phase-disambiguate has no effect") && phase[0].contains("--no-phase-disambiguate"));
+        assert_eq!(no_effect_flag_notes(&parse(&["--fuzzy-match", "--phase-disambiguate"]).unwrap()).len(), 2);
     }
 
     #[test]
