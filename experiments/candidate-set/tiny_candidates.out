@@ -1,0 +1,65 @@
+LEVEL = 0.01 / 159 = 6.3e-05
+
+== C1 clear   (truth: *2/*4)
+   100C>T    15 alt /  15 ref | today's count 1, best posterior 0.960 | P allows [1] | T allows [1]  (tails 0:6.9e-07, 1:1.0e+00, 2:6.9e-07)
+   1847G>A   14 alt /  16 ref | today's count 1, best posterior 0.977 | P allows [1] | T allows [1]  (tails 0:2.4e-06, 1:9.9e-01, 2:1.9e-07)
+   2851C>T   16 alt /  14 ref | today's count 1, best posterior 0.977 | P allows [1] | T allows [1]  (tails 0:1.9e-07, 1:9.9e-01, 2:2.4e-06)
+   4181G>C   30 alt /   0 ref | today's count 2, best posterior 1.000 | P allows [2] | T allows [2]  (tails 0:0.0e+00, 1:1.7e-06, 2:1.0e+00)
+   rule P: one left: *2/*4   | truth on the list: yes
+   rule T: one left: *2/*4   | truth on the list: yes
+
+== C2 skewed count, caller unsure (best posterior between 0.65 and 0.8)   (truth: *2/*4)
+   100C>T    22 alt /   4 ref | today's count 2, best posterior 0.786 | P allows [1, 2] | T allows [1, 2]  (tails 0:1.9e-13, 1:7.9e-03, 2:6.0e-02)
+   1847G>A   14 alt /  13 ref | today's count 1, best posterior 0.959 | P allows [1] | T allows [1]  (tails 0:6.6e-07, 1:1.0e+00, 2:2.5e-06)
+   2851C>T   13 alt /  15 ref | today's count 1, best posterior 0.972 | P allows [1] | T allows [1]  (tails 0:3.8e-06, 1:9.8e-01, 2:2.7e-07)
+   4181G>C   28 alt /   0 ref | today's count 2, best posterior 1.000 | P allows [2] | T allows [2]  (tails 0:0.0e+00, 1:3.3e-06, 2:1.0e+00)
+   rule P: 2 left: *2/*4, *4/*65   | truth on the list: yes
+           separated by: 100C>T (1 or 2 copies; 22 alt / 4 ref)
+   rule T: 2 left: *2/*4, *4/*65   | truth on the list: yes
+           separated by: 100C>T (1 or 2 copies; 22 alt / 4 ref)
+
+== C3 a little more skew, caller sure   (truth: *2/*4)
+   100C>T    24 alt /   3 ref | today's count 2, best posterior 0.989 | P allows [2] | T allows [1, 2]  (tails 0:0.0e+00, 1:1.7e-03, 2:1.7e-01)
+   1847G>A   14 alt /  13 ref | today's count 1, best posterior 0.959 | P allows [1] | T allows [1]  (tails 0:6.6e-07, 1:1.0e+00, 2:2.5e-06)
+   2851C>T   13 alt /  15 ref | today's count 1, best posterior 0.972 | P allows [1] | T allows [1]  (tails 0:3.8e-06, 1:9.8e-01, 2:2.7e-07)
+   4181G>C   28 alt /   0 ref | today's count 2, best posterior 1.000 | P allows [2] | T allows [2]  (tails 0:0.0e+00, 1:3.3e-06, 2:1.0e+00)
+   rule P: one left: *4/*65   | truth on the list: NO
+   rule T: 2 left: *2/*4, *4/*65   | truth on the list: yes
+           separated by: 100C>T (1 or 2 copies; 24 alt / 3 ref)
+
+== C4 same share as C2 at about seven times the reads   (truth: *2/*4)
+   100C>T   154 alt /  28 ref | today's count 2, best posterior 1.000 | P allows [2] | T allows [2]  (tails 0:0.0e+00, 1:1.5e-05, 2:8.1e-03)
+   1847G>A   98 alt /  91 ref | today's count 1, best posterior 1.000 | P allows [1] | T allows [1]  (tails 0:2.5e-11, 1:9.9e-01, 2:3.1e-10)
+   2851C>T   91 alt / 105 ref | today's count 1, best posterior 1.000 | P allows [1] | T allows [1]  (tails 0:8.5e-10, 1:8.3e-01, 2:6.6e-12)
+   4181G>C  196 alt /   0 ref | today's count 2, best posterior 1.000 | P allows [2] | T allows [2]  (tails 0:0.0e+00, 1:0.0e+00, 2:1.0e+00)
+   rule P: one left: *4/*65   | truth on the list: NO
+   rule T: one left: *4/*65   | truth on the list: NO
+
+== C5 a variant set that no table row has (1847G>A alone)   (truth: not in the table)
+   100C>T     0 alt /  30 ref | today's count 0, best posterior 1.000 | P allows [0] | T allows [0]  (tails 0:1.0e+00, 1:1.7e-06, 2:4.8e-20)
+   1847G>A   15 alt /  15 ref | today's count 1, best posterior 0.960 | P allows [1] | T allows [1]  (tails 0:6.9e-07, 1:1.0e+00, 2:6.9e-07)
+   2851C>T    0 alt /  30 ref | today's count 0, best posterior 1.000 | P allows [0] | T allows [0]  (tails 0:1.0e+00, 1:1.7e-06, 2:4.8e-20)
+   4181G>C    0 alt /  30 ref | today's count 0, best posterior 1.000 | P allows [0] | T allows [0]  (tails 0:1.0e+00, 1:1.7e-06, 2:4.8e-20)
+   rule P: NONE fits: -   | truth on the list: NO
+   rule T: NONE fits: -   | truth on the list: NO
+
+== C6 a few stray alt reads where no copy carries the variant   (truth: *1/*2)
+   100C>T     3 alt /  27 ref | today's count 0, best posterior 0.997 | P allows [0] | T allows [0, 1]  (tails 0:2.0e-01, 1:6.9e-04, 2:6.3e-16)
+   1847G>A    0 alt /  30 ref | today's count 0, best posterior 1.000 | P allows [0] | T allows [0]  (tails 0:1.0e+00, 1:1.7e-06, 2:4.8e-20)
+   2851C>T   15 alt /  15 ref | today's count 1, best posterior 0.960 | P allows [1] | T allows [1]  (tails 0:6.9e-07, 1:1.0e+00, 2:6.9e-07)
+   4181G>C   14 alt /  16 ref | today's count 1, best posterior 0.977 | P allows [1] | T allows [1]  (tails 0:2.4e-06, 1:9.9e-01, 2:1.9e-07)
+   rule P: one left: *1/*2   | truth on the list: yes
+   rule T: 2 left: *1/*2, *1/*65   | truth on the list: yes
+           separated by: 100C>T (0 or 1 copies; 3 alt / 27 ref)
+
+== C7 strong loss of alt reads at high depth (17 in 100 reads, 370 reads)   (truth: *2/*4)
+   100C>T    64 alt / 306 ref | today's count None, best posterior 0.657 | P allows [0, 1] | T allows [0]  (tails 0:2.5e-03, 1:1.7e-05, 2:2.1e-27)
+   1847G>A  185 alt / 185 ref | today's count 1, best posterior 1.000 | P allows [1] | T allows [1]  (tails 0:1.7e-11, 1:1.0e+00, 2:1.7e-11)
+   2851C>T  185 alt / 185 ref | today's count 1, best posterior 1.000 | P allows [1] | T allows [1]  (tails 0:1.7e-11, 1:1.0e+00, 2:1.7e-11)
+   4181G>C  370 alt /   0 ref | today's count 2, best posterior 1.000 | P allows [2] | T allows [2]  (tails 0:0.0e+00, 1:2.3e-13, 2:1.0e+00)
+   rule P: one left: *2/*4   | truth on the list: yes
+   rule T: NONE fits: -   | truth on the list: NO
+
+== S1 one site, three copies, 45 reads: 15 alt / 30 ref, 3 copies | today's count 1, best posterior 0.990 | P allows [1] | T allows [1, 2]
+== S2 one site, four copies, 30 reads: 9 alt / 21 ref, 4 copies | today's count 1, best posterior 0.775 | P allows [1, 2] | T allows [0, 1, 2, 3]
+== S3 one site, four copies, 20 reads: 5 alt / 15 ref, 4 copies | today's count 1, best posterior 0.812 | P allows [1] | T allows [0, 1, 2, 3]
