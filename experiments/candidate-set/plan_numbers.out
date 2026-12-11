@@ -3,14 +3,14 @@ LEVEL 6.289308176100629e-05
 
 == tiny cases (five-row table; every other panel entry 0 alt)
 C1 call *2/*4 {"Status": "one_fits", "Pairs_tested": 15, "Pairs_fit": 1, "Fit_before_caller_sites": 1, "Fits": ["*2/*4"], "Call_on_list": true, "Not_described": 0}
-     *2/*4 is_call True weakest ('g.42127941G>A', 16, 14, 1, 0.9916523224984293) differs [] 
+     *2/*4 is_call True weakest ('g.42127941G>A', 16, 14, 1, 0.9916523224984299) differs [] 
      call entry *2/*4 True True [] []
 C2 call *4/*65 {"Status": "several_fit", "Pairs_tested": 15, "Pairs_fit": 2, "Fit_before_caller_sites": 2, "Fits": ["*2/*4", "*4/*65"], "Call_on_list": true, "Not_described": 0}
-     *2/*4 is_call False weakest ('g.42130692G>A', 22, 4, 1, 0.007938417663664321) differs [('g.42130692G>A', 22, 4, [1], [2], 0)] 
+     *2/*4 is_call False weakest ('g.42130692G>A', 22, 4, 1, 0.007938417663665017) differs [('g.42130692G>A', 22, 4, [1], [2], 0)] 
      *4/*65 is_call True weakest ('g.42130692G>A', 22, 4, 2, 0.059974315540111046) differs [] 
      call entry *4/*65 True True [] []
 C3 call *4/*65 {"Status": "several_fit", "Pairs_tested": 15, "Pairs_fit": 2, "Fit_before_caller_sites": 2, "Fits": ["*2/*4", "*4/*65"], "Call_on_list": true, "Not_described": 0}
-     *2/*4 is_call False weakest ('g.42130692G>A', 24, 3, 1, 0.001717901837768654) differs [('g.42130692G>A', 24, 3, [1], [2], 0)] 
+     *2/*4 is_call False weakest ('g.42130692G>A', 24, 3, 1, 0.0017179018377733567) differs [('g.42130692G>A', 24, 3, [1], [2], 0)] 
      *4/*65 is_call True weakest ('g.42130692G>A', 24, 3, 2, 0.16869844060245898) differs [] 
      call entry *4/*65 True True [] []
 C4 call *4/*65 {"Status": "one_fits", "Pairs_tested": 15, "Pairs_fit": 1, "Fit_before_caller_sites": 1, "Fits": ["*4/*65"], "Call_on_list": true, "Not_described": 0}
@@ -19,7 +19,7 @@ C4 call *4/*65 {"Status": "one_fits", "Pairs_tested": 15, "Pairs_fit": 1, "Fit_b
 C5 call *1/*4 {"Status": "none_fits", "Pairs_tested": 15, "Pairs_fit": 0, "Fit_before_caller_sites": 0, "Fits": [], "Call_on_list": false, "Not_described": 0}
      call entry *1/*4 True False [('g.42126611C>G', 0, 30, 1, None, 0), ('g.42130692G>A', 0, 30, 1, None, 0)] []
 C6 call *1/*2 {"Status": "several_fit", "Pairs_tested": 15, "Pairs_fit": 2, "Fit_before_caller_sites": 2, "Fits": ["*1/*2", "*1/*65"], "Call_on_list": true, "Not_described": 0}
-     *1/*2 is_call True weakest ('g.42130692G>A', 3, 27, 0, 0.20373676989951184) differs [] 
+     *1/*2 is_call True weakest ('g.42130692G>A', 3, 27, 0, 0.20373676989957154) differs [] 
      *1/*65 is_call False weakest ('g.42130692G>A', 3, 27, 1, 0.0006926567464261193) differs [('g.42130692G>A', 3, 27, [1], [0], 0)] 
      call entry *1/*2 True True [] []
 C7 call *2/*4 {"Status": "none_fits", "Pairs_tested": 15, "Pairs_fit": 0, "Fit_before_caller_sites": 0, "Fits": [], "Call_on_list": false, "Not_described": 0}
@@ -48,7 +48,7 @@ K8 called never: {"Status": "several_fit", "Pairs_tested": 21528, "Pairs_fit": 5
 K8 step off    : {"Status": "several_fit", "Pairs_tested": 21528, "Pairs_fit": 95, "Fit_before_caller_sites": 95, "Fits": ["*1/*1", "*1/*27", "*1/*62", "*1/*75", "*1/*96", "*1/*97", "*1/*110", "*1/*112", "*1/*113", "*1/*124", "*1/*127", "*1/*137", "*1/*139", "*1/*169", "*27/*27", "*27/*62", "*27/*75", "*27/*96", "*27/*97", "*27/*110", "*27/*112", "*27/*113", "*27/*124", "*27/*127", "*27/*137", "*27/*139", "*27/*169", "*62/*75", "*62/*96", "*62/*97", "*62/*110", "*62/*112", "*62/*113", "*62/*124", "*62/*127", "*62/*137", "*62/*139", "*62/*169", "*75/*96", "*75/*97", "*75/*110", "*75/*112", "*75/*113", "*75/*124", "*75/*127", "*75/*137", "*75/*139", "*75/*169", "*96/*97", "*96/*110", "*96/*112", "*96/*113", "*96/*124", "*96/*127", "*96/*137", "*96/*139", "*96/*169", "*97/*110", "*97/*112", "*97/*113", "*97/*124", "*97/*127", "*97/*137", "*97/*139", "*97/*169", "*110/*112", "*110/*113", "*110/*124", "*110/*127", "*110/*137", "*110/*139", "*110/*169", "*112/*113", "*112/*124", "*112/*127", "*112/*137", "*112/*139", "*112/*169", "*113/*124", "*113/*127", "*113/*137", "*113/*139", "*113/*169", "*124/*127", "*124/*137", "*124/*139", "*124/*169", "*127/*127", "*127/*137", "*127/*139", "*127/*169", "*137/*139", "*137/*169", "*139/*139", "*139/*169"], "Call_on_list": true, "Not_described": 85}
 K8 call *1/*27 but the caller counted 0: {"Status": "several_fit", "Pairs_tested": 21528, "Pairs_fit": 56, "Fit_before_caller_sites": 95, "Fits": ["*1/*1", "*1/*62", "*1/*75", "*1/*96", "*1/*97", "*1/*110", "*1/*112", "*1/*113", "*1/*124", "*1/*137", "*1/*169", "*62/*75", "*62/*96", "*62/*97", "*62/*110", "*62/*112", "*62/*113", "*62/*124", "*62/*137", "*62/*169", "*75/*96", "*75/*97", "*75/*110", "*75/*112", "*75/*113", "*75/*124", "*75/*137", "*75/*169", "*96/*97", "*96/*110", "*96/*112", "*96/*113", "*96/*124", "*96/*137", "*96/*169", "*97/*110", "*97/*112", "*97/*113", "*97/*124", "*97/*137", "*97/*169", "*110/*112", "*110/*113", "*110/*124", "*110/*137", "*110/*169", "*112/*113", "*112/*124", "*112/*137", "*112/*169", "*113/*124", "*113/*137", "*113/*169", "*124/*137", "*124/*169", "*137/*169"], "Call_on_list": false, "Not_described": 46} [{'Diplotype': '*1/*27', 'In_table': True, 'On_list': False, 'Fails_at': [], 'Fails_at_caller_sites': [{'Site': 'g.42126938C>T', 'Raw': None, 'Copies': 1, 'Called': 0}]}]
 K9 *1_*32 exact: {"Status": "several_fit", "Pairs_tested": 21528, "Pairs_fit": 14, "Fit_before_caller_sites": 51, "Fits": ["*1/*32", "*27/*41", "*27/*138", "*32/*62", "*32/*75", "*32/*96", "*32/*97", "*32/*110", "*32/*112", "*32/*113", "*32/*124", "*32/*137", "*32/*169", "*119/*162"], "Call_on_list": true, "Not_described": 4}
-   same-variant groups: [{'Diplotypes': ['*1/*32', '*27/*41', '*119/*162'], 'Printed_by_caller': ['*1/*32'], 'Chosen_by': 'not_recorded'}]
+   same-variant groups: [{'Diplotypes': ['*1/*32', '*27/*41', '*119/*162'], 'Printed_by_caller': ['*1/*32']}]
    described: [('*1/*32', True, [], ''), ('*27/*41', False, [], 'same_variants'), ('*27/*138', False, [('g.42126647C>T', 0, 40, [1], [0], 0)], ''), ('*32/*62', False, [('g.42126747G>A', 0, 40, [1], [0], 0)], ''), ('*32/*75', False, [('g.42126746C>T', 0, 40, [1], [0], 0)], ''), ('*32/*96', False, [('g.42126896G>A', 0, 40, [1], [0], 0)], ''), ('*32/*97', False, [('g.42126697G>T', 0, 40, [1], [0], 0)], ''), ('*32/*110', False, [('g.42126735C>T', 0, 40, [1], [0], 0)], ''), ('*32/*112', False, [('g.42126605G>A', 0, 40, [1], [0], 0)], ''), ('*32/*113', False, [('g.42126752C>T', 0, 40, [1], [0], 0)], '')]
 K9 both printed: [(['*1/*32', '*27/*41', '*119/*162'], ['*1/*32', '*27/*41'])] call on list True
 

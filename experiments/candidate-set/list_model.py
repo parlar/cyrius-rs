@@ -2,8 +2,10 @@
 docs/superpowers/plans/2026-12-11-diplotype-list.md. It is not caller code.
 
 It reads one caller record (a dict with the keys of the JSON output) and works out, from the record alone plus
-the star table and the two site files, what the `Diplotype_list` block must say. The tail formula is loaded
-from experiments/candidate-set/tiny_candidates.py (the design page's own arithmetic); it is not copied.
+the star table and the two site files, what the `Diplotype_list` block must say. The model numbers are loaded
+from experiments/candidate-set/tiny_candidates.py (the design page's own arithmetic). The tail is the page's
+formula with both tails summed term by term: the page takes the upper tail as 1 minus the lower, which rounds a
+tiny tail to zero and breaks ties the wrong way (review of 2026-12-11, finding 1).
 
 Use as a module:  m = list_model.Model(repo);  m.block(record)  ->  dict
 """
@@ -14,11 +16,20 @@ import math
 import os
 import re
 
+import numpy as np
+from scipy.stats import betabinom
+
 CALLER_SITES = ("g.42126938C>T", "g.42127526C>T", "g.42127556T>C")
 NO_COUNTS = ("exon9gc",)
 KEPT_SUBALLELES = ("*4.013",)
-NOTE = ("exploratory; reads lost in mapping are not in the model; this is not a PASS; "
+NOTE = ("exploratory; reads lost in mapping are not in the model; "
+        "the caller's counts at the three read-pair sites are taken as they are; this is not a PASS; "
         "a fit is not the chance that a diplotype is right; the order of the list means nothing")
+MASKS = ("strand_bias_all", "noisy_var_strand_filter")
+# The sites of call_variants::NOISY_VAR, in its order. Only these can carry the mark `noisy_var_strand_filter`;
+# `strand_bias_all` skips them. test_list_model.py checks this list against the Rust file.
+NOISY_SITES = ("g.42127473C>T", "g.42129042T>C", "g.42129174C>A", "g.42129180A>T", "g.42127526C>T",
+               "g.42128325A>G", "g.42126877G>A", "g.42127973T>C", "g.42127556T>C")
 DESCRIBED_MAX = 10
 COUNT_RE = re.compile(r"^(\d+)(?:\((\d+):(\d+)\))?,(\d+)$")
 
@@ -72,17 +83,23 @@ def order_key(key):
     return sorted((num(a), a) for a in key)
 
 
-def chosen_by(rec, group, printed):
-    """The narrowing step the call records. It is not proven that this step chose inside this group."""
-    if not printed or len(printed) == len(group):
-        return None
+def tied(x, ref):
+    """Two fits count as the same number when they differ by float noise only. The tolerance is relative at
+    every size of fit: with an absolute part, two tiny fits that are far apart (1e-14 and 1e-20) would count
+    as tied, and the call's failing pair would be picked by table order (review of 2026-12-11)."""
+    return abs(x - ref) <= 1e-9 * abs(ref)
+
+
+def call_narrowed_by(rec):
+    """The narrowing step the call records. A fact about the call, not about any one group: the step worked on
+    the caller's own short list and may never have seen a group's other members."""
     if rec.get("Resolved_by") == "fragment_phase":
         return "read_backed_phasing"
     if rec.get("Resolved_by") == "resolver":
         return "resolver"
     if rec.get("Call_info") == "pick_common_allele":
         return "rare_allele_rule"
-    return "not_recorded"
+    return "none_recorded"
 
 
 def in_words(b, genotype):
@@ -90,12 +107,19 @@ def in_words(b, genotype):
     if b["Status"] == "no_list":
         return "No list: " + ", ".join(b["Reason"]) + "."
     n = len(b["Fits"])
-    if b["Status"] == "none_fits":
+    if b["Status"] == "none_fits" and b["Fit_before_caller_sites"] > 0:
+        # The reads at the panel sites allow some: it is the caller's read-pair counts that leave none.
+        s = ("No diplotype in the table fits the read counts together with the caller's own counts at the "
+             "three read-pair sites.")
+    elif b["Status"] == "none_fits":
         s = "No diplotype in the table fits the read counts."
     elif b["Status"] == "one_fits":
         s = f"One diplotype fits: {b['Fits'][0]}."
     else:
         s = f"{n} diplotypes fit."
+    if b["Fit_before_caller_sites"] > n:                  # the list rests on the caller's read-pair counts
+        s += (" Before the caller's own counts at the three read-pair sites were applied, "
+              f"{b['Fit_before_caller_sites']} fit.")
     on = [e["On_list"] for e in b["Call"]]
     if on and all(on):
         s = f"{s} Today's call {genotype} is on the list."
@@ -107,7 +131,10 @@ def in_words(b, genotype):
         other = [d for d in b["Described"] if not d["Is_call"]]
         if len(other) == 1 and other[0]["Differs_from_call"] and len(other[0]["Differs_from_call"]) == 1:
             r = other[0]["Differs_from_call"][0]
-            s += f" Only {r['Site']} separates {other[0]['Diplotype']} from it: {r['Alt']} alt / {r['Ref']} ref."
+            if r["Alt"] + r["Ref"] > 0:
+                s += f" Only {r['Site']} separates {other[0]['Diplotype']} from it: {r['Alt']} alt / {r['Ref']} ref."
+            else:                                         # no read there: nothing separates the two
+                s += f" {other[0]['Diplotype']} differs from it only at {r['Site']}, which has no reads."
     return s
 
 
@@ -139,7 +166,16 @@ class Model:
             self.star[f[0]] = [t for t in f[1:-1] if t and t != "NA"]
 
     def tail(self, alt, ref, k, n):
-        return float(self.page.tail(alt, ref, k, n))
+        """The page's two-sided tail, both tails summed term by term (no 1 - x)."""
+        page = self.page
+        total = alt + ref
+        p0 = (k / n) * (1 - page.EPS) + (1 - k / n) * page.EPS
+        lo, hi = (1 - page.MIX) * p0, (1 - page.MIX) * p0 + page.MIX
+        p = min(max(alt / total, lo), hi)
+        p = min(max(p, 1e-9), 1 - 1e-9)
+        s = (1 - page.RHO) / page.RHO
+        pmf = betabinom(total, p * s, (1 - p) * s).pmf(np.arange(total + 1))
+        return float(min(1.0, 2 * min(pmf[:alt + 1].sum(), pmf[alt:].sum())))
 
     @staticmethod
     def scope(rec):
@@ -179,11 +215,16 @@ class Model:
         b["In_words"] = in_words(b, None)
         return b
 
-    def block(self, rec, star=None, use_scope=True, caller_sites=True):
+    def block(self, rec, star=None, use_scope=True, caller_sites=True, masked=()):
+        """`masked`: (site, test) pairs, the target sites where a strand test of the caller emptied the alt
+        count. The caller's record does not hold them; the checker takes them from the block it checks."""
         star = self.star if star is None else star
+        masked = dict(masked)
         bad = self.scope(rec) if use_scope else []
         if bad:
             return self._no_list(bad)
+        if rec.get("Variant_raw_count") is None:          # reached only with the scope switch off
+            return self._no_list(["no_counts"])
         raw = rec["Variant_raw_count"]
         sites = []
         for name, homo in self.panel:
@@ -217,8 +258,9 @@ class Model:
                     for t in star[al]:
                         if t in idx:
                             kvec[idx[t]] += 1
-                worst = min(((tails[s][kvec[s]], s) for s in judged), default=None)
-                fits_panel = worst is None or worst[0] >= self.level
+                low = min(tails[s][kvec[s]] for s in judged)
+                worst = next((tails[s][kvec[s]], s) for s in judged if tied(tails[s][kvec[s]], low))
+                fits_panel = worst[0] >= self.level
                 cs = {t: star[a].count(t) + star[b].count(t) for t in CALLER_SITES}
                 fits_caller = (not caller_sites) or cs == called
                 key = genotype_key(f"{a}_{b}")
@@ -235,17 +277,14 @@ class Model:
             name, homo, alt, ref = sites[s]
             n_called = called_list.count(name)
             r = {"Site": name, "Raw": raw[name], "Alt": alt, "Ref": ref, "Of": 4 if homo else 2,
-                 "Fit": tails[s], "Called": None if name in uncallable else n_called}
+                 "Fit": tails[s], "Called": None if name in uncallable else n_called,
+                 "Masked": masked.get(name)}
             r.update(extra)
             return r
 
-        def best_of(cands):                               # highest worst tail; ties keep the first
-            best = None
-            for c in cands:
-                t = 1.0 if c[2] is None else c[2][0]
-                if best is None or t > best[0]:
-                    best = (t, c)
-            return best[1]
+        def best_of(cands):                               # highest worst fit; tied ones keep the first
+            high = max(c[2][0] for c in cands)
+            return next(c for c in cands if tied(c[2][0], high))
 
         keys = sorted(fitting, key=order_key)
         names = [genotype_name(k) for k in keys]
@@ -261,10 +300,8 @@ class Model:
             if key in fitting:
                 on_list_keys.append(key)
             elif key in every:
-                ranked = sorted(enumerate(every[key]),
-                                key=lambda ic: (not ((not caller_sites) or ic[1][3] == called),
-                                                -(1.0 if ic[1][2] is None else ic[1][2][0]), ic[0]))
-                raw_pair, kvec, worst, cs = ranked[0][1]
+                passing = [c for c in every[key] if (not caller_sites) or c[3] == called]
+                raw_pair, kvec, worst, cs = best_of(passing or every[key])
                 entry["Fails_at"] = [site_rec(s, Copies=kvec[s]) for s in judged
                                      if tails[s][kvec[s]] < self.level]
                 entry["Fails_at_caller_sites"] = [
@@ -279,8 +316,7 @@ class Model:
         same_groups = []
         for g in same:
             printed = [n for n in g if genotype_key(n) in option_keys]
-            same_groups.append({"Diplotypes": list(g), "Printed_by_caller": printed,
-                                "Chosen_by": chosen_by(rec, g, printed)})
+            same_groups.append({"Diplotypes": list(g), "Printed_by_caller": printed})
 
         call_k = None
         if on_list_keys:
@@ -297,7 +333,7 @@ class Model:
         for k in described_keys:
             b = best_of(fitting[k])
             d = {"Diplotype": genotype_name(k), "Is_call": k in on_list_keys,
-                 "Weakest_site": None if b[2] is None else site_rec(b[2][1], Copies=b[1][b[2][1]])}
+                 "Weakest_site": site_rec(b[2][1], Copies=b[1][b[2][1]])}
             if call_k is None:
                 d["Differs_from_call"] = None
             elif k in on_list_keys:
@@ -309,6 +345,8 @@ class Model:
                 if not d["Differs_from_call"]:
                     shared = any(genotype_name(k) in g["Diplotypes"] and g["Printed_by_caller"] for g in same_groups)
                     d["Separation"] = "same_variants" if shared else "no_single_site"
+                elif all(r["Alt"] + r["Ref"] == 0 for r in d["Differs_from_call"]):
+                    d["Separation"] = "no_reads_where_they_differ"   # the table differs; no read can tell
             described.append(d)
 
         out = {
@@ -316,12 +354,13 @@ class Model:
             "Model": {"Misread": self.page.EPS, "Spread": self.page.RHO, "Mixed_in_max": self.page.MIX},
             "Pairs_tested": pairs_tested, "Pairs_fit": pairs_fit,
             "Fit_before_caller_sites": len(before), "Fits": names,
-            "Call_on_list": call_on_list, "Call": call,
+            "Call_on_list": call_on_list, "Call": call, "Call_narrowed_by": call_narrowed_by(rec),
             "Described": described, "Not_described": len(keys) - len(described),
             "Same_variants": same_groups,
             "Caller_sites": {t: {"Raw": raw.get(t), "Called": called[t]} for t in CALLER_SITES},
             "Sites_judged": len(judged),
             "Sites_no_reads": [s[0] for s in sites if s[2] + s[3] == 0],
+            "Sites_masked": [{"Site": s[0], "By": masked[s[0]]} for s in sites if s[0] in masked],
             "No_counts": list(NO_COUNTS),
         }
         out["In_words"] = in_words(out, rec.get("Genotype"))

@@ -4,8 +4,9 @@
 > superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** With the new flag `--diplotype-list`, the caller adds one JSON block, `Diplotype_list`, to a sample's
-record: every diplotype (the pair of star alleles, like `*2/*4`) that still fits the read counts, each one
-described and compared with today's call. It is display only. It changes no call and no Filter.
+record: every diplotype (the pair of star alleles, like `*2/*4`) that still fits the read counts at the panel
+sites and the caller's own counts at the three read-pair sites, each one described and compared with today's
+call. It is display only. It changes no call and no Filter.
 
 **Architecture:** The rule that says "this copy count does not fit these read counts" already exists on branch
 `feat/rule-out` (`cyrius-rs/src/caller/rule_out.rs`, November 2026). It comes over unchanged. A new module,
@@ -15,10 +16,52 @@ keeps every pair that fits, and builds the block. A Python program, already writ
 alone; the two must agree.
 
 **Tech Stack:** Rust (edition as in `cyrius-rs/Cargo.toml`, MSRV 1.85), `serde_json` (with `preserve_order`),
-`indexmap`, `statrs`, `regex`; Python 3 with scipy for the second program. No new dependency.
+`indexmap`, `statrs`, `regex`; Python 3 with scipy and numpy for the second program. No new dependency.
 
-Design page (the spec): `docs/design/2026-12-10-candidate-set.md` (commit `cdd8c78`).
+Design page (the spec): `docs/design/2026-12-10-candidate-set.md` (commit `cdd8c78`). Where this plan and the
+page differ, this plan decides. The four places are listed at the end of the next section, and a note at the
+top of the page points here.
 Working folder: the git worktree `/home/parlar_ai/dev/cyrius-rs-candidate-set`, branch `feat/candidate-set`.
+
+## Revision 2 (2026-12-11), after the owner's review
+
+The first text of this plan (commit `7452943`) was reviewed before any code. The review had seven findings.
+Each was checked on made-up counts or in the code. Each held. Each is fixed here. Nothing was built on the
+first text.
+
+| # | Finding | What changed | Where |
+|---|---|---|---|
+| R1 | The two programs could name different weakest sites. The Python tail took the upper tail as 1 minus the lower, and equal fits come out with different last digits. | The Python tail sums both tails, as the Rust one does. Fits that differ by float noise only count as tied; a tie goes to the earlier site or pair. | O15; "Ties"; Task 5 |
+| R2 | A list of one could rest on the caller's count at a read-pair site, with nothing saying so. | The `Note` says it. `In_words` says how many fitted before that step. The 1-in-100 meaning of the cut-off is limited to the panel sites. | O1; `In_words`; Limits |
+| R3 | `Chosen_by` credited a step with a choice inside a group whose other members that step may never have seen. | The step is shown once, for the call as a whole (`Call_narrowed_by`), with that limit stated. | O2 |
+| R4 | The design's mark for a site masked by the strand test had been dropped, for a reason that was wrong. | Site records carry `Masked`; the block lists `Sites_masked`. | O4; Tasks 3 and 5 |
+| R5 | It was not said what a call with one option on the list and one off means for `Separation`. | Said, and pinned in a test. | O9; Task 6 |
+| R6 | The sentence could name a site without reads as the site that separates two diplotypes. | That sentence needs a read at the site. Without one it says the site has no reads. | `In_words`; Task 6 |
+| R7 | The comparison of runs compared parsed values, so a change in the order of nested keys passed. | It compares bytes, after taking out only the allowed differences. | O16; Task 7 |
+
+Before its commit this revision was read by four fresh readers (2026-12-11). They found no blocker and 19
+points. Each was checked the same way. What they changed:
+
+| # | Point | What changed | Where |
+|---|---|---|---|
+| R8 | When the read-pair step alone left no diplotype, the sentence said that the reads fit none. | The count sentence names the read-pair step in that case. | `In_words`; Task 6 |
+| R9 | The tie rule had an absolute part, so two tiny fits that are far apart counted as tied, and the call's failing pair was picked by table order. | The tolerance is relative at every size of fit. Measured again with the real `rule_out::tail`. | O15; "Ties" |
+| R10 | The mark of a masked site had no test through the real call path. A wiring slip would have shown an empty list, and every check would have passed. | A whole-output test on a made-up BAM with one alt read at a noisy site. It was run in a throwaway build, and it fails when the wiring is broken on purpose. | Task 5; Limits |
+| R11 | The tie rule and the choice of a pair were pinned at one of their three places only. | Two more tests, in both programs: the best pair of a diplotype, and the call's failing pair. | Task 5 |
+| R12 | The checker could not be told a changed model number. Control K4 judged by exit code only, which a crash also gives. Key order inside entries and the handling of types were not spelled out. | All spelled out. | Tasks 1 and 7 |
+| R13 | A listed diplotype that differs from the call only at sites without a read said nothing about it, unless exactly two fit. | Its entry says `Separation: no_reads_where_they_differ`. | "`Separation`"; Task 6 |
+| R14 | Smaller points: `Total_CN_raw` in the shared struct; no counts with the scope switch off; gaps in the byte recipes; what "with a list" means in the reading; a masked site the caller could not call. | Fixed in place. | "What the block reads"; Tasks 3, 7, 8; Limits |
+
+**What Revision 2 changes in the design page.** Four statements of the page no longer hold as written:
+
+- Sections 4 and 8, "the step that chose it" per group: the step is shown once, for the call
+  (`Call_narrowed_by`, choice O2).
+- Section 6, taking the read-pair sites from the caller "should bring them to `one_fits`": it does, and then
+  the one that is left rests on the caller's counts at those sites. The block says so (choice O1).
+- Section 7, "the truth is dropped in at most about 1 in 100 two-copy samples": this covers the panel sites
+  only, not the read-pair step (Limits).
+- Section 4, "compared with today's call, when it is on the list": one on-list option of a `;` call is enough
+  (choice O9).
 
 ## Global Constraints
 
@@ -63,7 +106,7 @@ The design page (section 11) left six things for this plan. Here they are, each 
 | # | Left open by the design | Choice |
 |---|---|---|
 | S1 | Name of the flag and the block | Flag `--diplotype-list`, field `FeatureFlags.diplotype_list`, JSON key `Diplotype_list`, help class `[JSON BLOCK ONLY]`. |
-| S2 | Rule-8 test from day 1 | `cyrius-rs/tests/whole_output.rs`: the pinned record gets only the new `Flags` field; test 4 gets a 7th case for the flag; two new tests: one pins the block on the simulated sample, one checks `no_list` on a sample without a call (Task 3). |
+| S2 | Rule-8 test from day 1 | `cyrius-rs/tests/whole_output.rs`: the pinned record gets only the new `Flags` field; test 4 gets a 7th case for the flag; two new tests: one pins the block on the simulated sample, one checks `no_list` on a sample without a call (Task 3). A third, in Task 5, sends a sample with a strand-masked site through the whole call path. |
 | S3 | How `rule_out.rs` comes over, what it may see | Cherry-pick `fe3dad3` (opens four helpers and one field to the crate), then take the file from `feat/rule-out` unchanged. The old flag `--rule-out` and the old example program do not come over. The new module reads only: the finished call's fields listed under "What the block reads", the star table, the two site files, and the function table. |
 | S4 | The variant g.42130655-42130656insA | The rule judges it from its own panel counts, as in November. The caller's own count there is shown next to it (`Called`). |
 | S5 | Differences at main-allele level | A listed diplotype is a pair of main alleles (sub-alleles folded, `*4.013` kept). Its copy count at a site is a set: the counts over all its fitting table pairs. It "differs from today's call at a site" only when the two sets share no value. |
@@ -73,28 +116,32 @@ Further choices made here. The owner has not seen these before this plan.
 
 | # | Choice | Why |
 |---|---|---|
-| O1 | The three read-pair sites (`g.42126938C>T`, `g.42127526C>T`, `g.42127556T>C`): a pair is kept only if its count of each of the three equals the count of that token in the call's `Variants_called`. `Variants_called` is the list after the matcher's own rules (one of them can add `g.42127556T>C`), so `Called` is the caller's final count, not the raw value of the read-pair routine. | Design section 4. The rule cannot read these sites. |
-| O2 | "The step that chose" (`Chosen_by`) is only what the call records: `read_backed_phasing` (`Resolved_by` = `fragment_phase`), `resolver` (`Resolved_by` = `resolver`), `rare_allele_rule` (`Call_info` = `pick_common_allele`), else `not_recorded`. | Today's caller leaves no trace when its two-copy phase rule or a partial rare-allele filter narrowed a call. Recording that needs a change inside the call path, which is its own decision. So `not_recorded` can show. |
+| O1 | The three read-pair sites (`g.42126938C>T`, `g.42127526C>T`, `g.42127556T>C`): a pair is kept only if its count of each of the three equals the count of that token in the call's `Variants_called`. `Variants_called` is the list after the matcher's own rules (one of them can add `g.42127556T>C`), so `Called` is the caller's final count, not the raw value of the read-pair routine. The block says that its list rests on these counts: always in the `Note`, and in `In_words` whenever the step removed a diplotype. | Design section 4. The rule cannot read these sites. The model judges nothing there, so what the cut-off means (Limits) does not cover this step. |
+| O2 | "The step that chose" is shown once for the call, not per group: `Call_narrowed_by` is `read_backed_phasing` (`Resolved_by` = `fragment_phase`), `resolver` (`Resolved_by` = `resolver`), `rare_allele_rule` (`Call_info` = `pick_common_allele`), else `none_recorded`. A `Same_variants` group shows only which of its diplotypes the caller printed. (The design said "with the step that chose".) | The resolver and read-backed phasing work on the caller's own short list, the `;` options of the call (`main.rs` lines 1285 to 1345). The groups come from the walk over the whole table. So a step may never have seen a group's other members, and naming it as the one that chose inside the group would claim too much. Also, today's caller leaves no trace when its two-copy phase rule or a partial rare-allele filter narrowed a call. Recording that needs a change inside the call path, which is its own decision. So `none_recorded` can show. |
 | O3 | `none_fits`: no diplotype is suggested. November's `Closest` field does not come over. | Contract rule 3. |
-| O4 | The site records show the raw count string as the caller wrote it and the caller's own count (`Called`). Where the caller's strand test masked a site, the only sign is that `Raw` holds alt reads and `Called` is lower than the reads suggest. The filter is not named. (The design said "the site says so".) | The raw counts are written before the strand test, and only the nine noisy sites carry a strand split. Naming the filter needs the replay code that runs only with `--candidate-ranking`. Stated as a limit. |
+| O4 | A site that a strand test of today's caller emptied says so. Its site record has `Masked` = the test's name (`strand_bias_all` or `noisy_var_strand_filter`, the names `--candidate-ranking` uses), and the block lists all such sites in `Sites_masked`. The rule still judges the raw counts. The marks come from three lists of alt counts the call path always holds (before any strand test, after `--strand-bias-all`, after the noisy-site test). They are not in the JSON record, so the call carries them to the block in a new field, `D6Call.strand_masked`, filled only with the flag. The second program cannot work them out from the record: it takes `Sites_masked` as given and checks that every mark follows from it (I13). So it does not check the list of masked sites itself. That is the job of the unit test of `masked_sites` and of a whole-output test that sends one alt read at a noisy site through the real call path (Task 5). Only target sites can be masked: homology sites and the read-pair sites have no strand test. | Design section 7: "Where today's caller masked reads (strand test), the site says so." The first text of this plan dropped the mark. The review showed that the counts it needs are there (`main.rs` lines 800, 1156 and 1161). |
 | O5 | Version 1 has no text view under `--print`. JSON only. | Smallest whole design. |
 | O6 | The display setting: ten diplotypes in all are described in full, today's call among them. Every on-list option of today's call is always described. Every fitting diplotype is always named in `Fits`. | Design section 4. It is a display setting, not a measured number. |
 | O7 | A panic inside the list code gives `no_list` with reason `internal_error: ...`. The call is never touched. | Same guard as the `Evidence` block. |
 | O8 | A new walk is written; the old walk (`rule_out::judge`) is not extended. It stays in the carried file as a reference. A unit test checks that the new walk, with the read-pair step off, keeps exactly what the old walk kept. (The design said the walk is reused.) | The old walk keeps one pair per diplotype and builds its own JSON; the list needs every fitting pair. Keeping the old one unchanged lets November's 63-sample result (truth never ruled out) carry over to the first step of the new walk. Two walks side by side is a debt; Task 8 asks the owner whether to delete the old one. |
-| O9 | A call with several `;` options: `Call_on_list` is true only if every option is on the list. When some are and some are not, the sentence says "only partly on the list", and the comparison (`Is_call`, `Differs_from_call`) uses the options that are on the list. | The design says "not among the diplotypes that fit" and does not say what a `;` call means. |
+| O9 | A call with several `;` options: `Call_on_list` is true only if every option is on the list. When some are and some are not, the sentence says "only partly on the list", and the comparison (`Is_call`, `Differs_from_call`, `Separation`) uses the options that are on the list. One on-list option is enough for the comparison. | The design says "not among the diplotypes that fit" and does not say what a `;` call means. |
 | O10 | Listed diplotypes are compared with today's call only, not with each other. When no option of the call is on the list, `Differs_from_call` is `null` for all. | Design section 4 ("compared with today's call, when it is on the list"). Stated as a limit. |
-| O11 | "`Call_on_list: false` is said first" is built as the order of the sentences in `In_words`. The sentence holds no fit numbers (the design's sketch had two). | A JSON key has no "first". Whole numbers only, so both programs write the same text. The fit numbers are in the site records. |
+| O11 | "`Call_on_list: false` is said first" is built as the order of the sentences in `In_words`. The sentence holds no fit numbers (the design's sketch had two). It has a sentence of its own for the read-pair step (O1). When that step alone left no diplotype, the count sentence names the step; it does not say that the reads fit none. It names a site as the one that separates two diplotypes only when that site has a read. | A JSON key has no "first". Whole numbers only, so both programs write the same text. The fit numbers are in the site records. |
 | O12 | A call with no read at any panel site gets `no_list` with the reason `no_reads`. | Otherwise nothing is ruled out and thousands of diplotypes "fit". |
 | O13 | The fixed `Note` also says: a fit is not the chance that a diplotype is right; the order of the list means nothing. | Design section 4 has both sentences in its sketch. |
 | O14 | The phenotype comparison over the list has its own key name, `Phenotype_of_listed`. | The record already has a key `Clinical_equivalence` with another meaning (the `;` options of the call). |
+| O15 | Fits that differ by float noise only count as the same number: `x` is tied with `y` when `|x - y| <= 1e-9 * |y|`. Wherever a smallest or a highest fit picks a site or a pair, the first one (in file order or walk order) that is tied with that value is taken. The Python tail sums both tails term by term, as `rule_out::tail` does. | Measured on made-up counts with the real `rule_out::tail` (2026-12-11): the two tails differ by at most 8 parts in a million million, at every size of fit down to 3e-86 (3,726 count sets, depth up to 2,000). Mirror counts such as `14,26` and `26,14` give fits that are equal on paper and differ in their last digits, in opposite directions in the two programs. Without the rule the two programs name different weakest sites. 1e-9 is more than 100 times that noise and far below a real difference. The tolerance is relative only: with an absolute part, two tiny fits that are far apart (1e-14 and 1e-20) would count as tied, and the call's failing pair would be picked by table order. It is a tolerance for float noise, not a tuned number: it is the relative part of the tolerance the checker already used. |
+| O16 | The comparison of runs (rule 8 on real data) compares the JSON files as bytes, after taking out only the differences that are allowed. The field-by-field comparison stays, to name the field. | A comparison of parsed values does not see a change in the order of nested keys, in the text of a number or in spacing. Rule 8 says the bytes are the same. |
 
 ## What the block reads
 
 From the finished call (the same values the JSON record shows): `Total_CN`, `CNV_group`, `Spacer_CN`,
 `CNV_consensus`, `Exon9_CN`, `Genotype` (sorted, as in the JSON), `Variants_called`, `Variant_raw_count`,
-`Uncallable_target_sites`, `Resolved_by`, `Call_info`. From data files: `star_table.txt` (as
+`Uncallable_target_sites`, `Resolved_by`, `Call_info`. One thing the call holds that the JSON record does not
+show: the target sites a strand test emptied (`D6Call.strand_masked`, choice O4). From data files: `star_table.txt` (as
 `star_combinations.dstar`), `CYP2D6_target_variant_38.txt`, `CYP2D6_target_variant_homology_region_38.txt`,
-`CYP2D6_haplotypes_functionality.txt`. Nothing else. It reads no BAM.
+`CYP2D6_haplotypes_functionality.txt`. Nothing else. It reads no BAM. (`Total_CN_raw` travels along inside
+`CallView`, a struct shared with the evidence code. No part of the block reads it.)
 
 ## The block, field by field
 
@@ -102,7 +149,7 @@ From the finished call (the same values the JSON record shows): `Total_CN`, `CNV
 
 ```json
 {"Status": "no_list",
- "Note": "exploratory; reads lost in mapping are not in the model; this is not a PASS; a fit is not the chance that a diplotype is right; the order of the list means nothing",
+ "Note": "exploratory; reads lost in mapping are not in the model; the caller's counts at the three read-pair sites are taken as they are; this is not a PASS; a fit is not the chance that a diplotype is right; the order of the list means nothing",
  "In_words": "No list: total_cn, cnv_group.",
  "Reason": ["total_cn", "cnv_group"]}
 ```
@@ -116,9 +163,9 @@ Every other status (`one_fits`, `several_fit`, `none_fits`), keys in this order:
 
 | Key | Type | Meaning |
 |---|---|---|
-| `Status` | text | `none_fits` (0 in `Fits`), `one_fits` (1), `several_fit` (2 or more). |
+| `Status` | text | `none_fits` (0 in `Fits`), `one_fits` (1), `several_fit` (2 or more). It counts what is left after the read-pair step, so it rests on the caller's counts at those three sites (O1). |
 | `Note` | text | Always the fixed text above. |
-| `In_words` | text | One to three sentences from fixed templates (below). |
+| `In_words` | text | One to four sentences from fixed templates (below). |
 | `Shape` | text | Always `two_copies` in version 1. |
 | `Cut_off` | number | `LEVEL`. A copy count is kept at a site when its fit is at least this. |
 | `Model` | object | `{"Misread": 0.0004, "Spread": 0.023, "Mixed_in_max": 0.03}`. |
@@ -128,45 +175,74 @@ Every other status (`one_fits`, `several_fit`, `none_fits`), keys in this order:
 | `Fits` | list of text | Every diplotype that fits, as `*a/*b`, in star-number order. The order means nothing. |
 | `Call_on_list` | true/false | True only if every `;` option of today's call is in `Fits` (same main alleles). |
 | `Call` | list | One entry per `;` option of today's call, in the order of the options: `Diplotype` (the option's text, trimmed), `In_table`, `On_list`. When in the table but not on the list, also `Fails_at` (site records with `Copies`, every panel site where that pair's fit is below the cut-off) and `Fails_at_caller_sites` (`Site`, `Raw`, `Copies`, `Called`). |
-| `Described` | list | Ten diplotypes in all, today's on-list options among them, in `Fits` order. Each: `Diplotype`, `Is_call` (true exactly for an on-list option of the call), `Activity_score`, `Predicted_phenotype`, `Weakest_site` (a site record with `Copies`; never `null`, since a list needs at least one judged site), `Differs_from_call` (site records with `Copies` and `Copies_call` as lists; `[]` for a call option; `null` when no option of the call is on the list), and, only when a non-call diplotype has no differing site, `Separation`: `same_variants` or `no_single_site`. |
+| `Call_narrowed_by` | text | The narrowing step today's call records: `read_backed_phasing`, `resolver`, `rare_allele_rule` or `none_recorded` (O2). It is about the call, not about a group. |
+| `Described` | list | Ten diplotypes in all, today's on-list options among them, in `Fits` order. Each: `Diplotype`, `Is_call` (true exactly for an on-list option of the call), `Activity_score`, `Predicted_phenotype`, `Weakest_site` (a site record with `Copies`; never `null`, since a list needs at least one judged site), `Differs_from_call` (site records with `Copies` and `Copies_call` as lists; `[]` for a call option; `null` when no option of the call is on the list), and `Separation`, only on a non-call diplotype that no read separates from the call: `same_variants`, `no_single_site` or `no_reads_where_they_differ`. |
 | `Not_described` | whole number | `len(Fits) - len(Described)`. |
 | `Phenotype_of_listed` | text | `n/a` when fewer than two fit. Else the caller's own comparison (`phenotype::clinical_equivalence`) over all of `Fits`: `same_effect`, `different_effect` or `unknown_effect`. |
-| `Same_variants` | list | Groups of two or more listed diplotypes whose table pairs carry exactly the same variants, split differently over the two haplotypes. Each: `Diplotypes`, `Printed_by_caller`, `Chosen_by`. |
+| `Same_variants` | list | Groups of two or more listed diplotypes whose table pairs carry exactly the same variants, split differently over the two haplotypes. Each: `Diplotypes`, `Printed_by_caller`. |
 | `Caller_sites` | object | For each of the three read-pair sites: `{"Raw": <count string or null>, "Called": <count in Variants_called>}`. |
 | `Sites_judged` | whole number | Panel sites with at least one read. 159 at most. |
 | `Sites_no_reads` | list of text | Panel sites with no read. They rule nothing out. |
+| `Sites_masked` | list | The target sites where a strand test of today's caller set the alt count to 0, in file order. Each: `Site`, `By` (`strand_bias_all` or `noisy_var_strand_filter`). The rule judges their raw counts all the same (O4). |
 | `No_counts` | list of text | Always `["exon9gc"]`. |
 
-A **site record**: `{"Site", "Raw", "Alt", "Ref", "Of", "Fit", "Called"}`. `Raw` is the caller's count string,
-unchanged. `Of` is 2 at a target site and 4 at a homology site (two CYP2D6 copies plus two CYP2D7 copies).
-`Fit` is three numbers: the fit of 0, 1 and 2 carrying copies. `Called` is how many times the site's name is in
-`Variants_called`, or `null` when the site is in `Uncallable_target_sites`.
+A **site record**: `{"Site", "Raw", "Alt", "Ref", "Of", "Fit", "Called", "Masked"}`. `Raw` is the caller's
+count string, unchanged. `Of` is 2 at a target site and 4 at a homology site (two CYP2D6 copies plus two
+CYP2D7 copies). `Fit` is three numbers: the fit of 0, 1 and 2 carrying copies. `Called` is how many times the
+site's name is in `Variants_called`, or `null` when the site is in `Uncallable_target_sites`. `Masked` is
+`null`, or the `By` of the site's entry in `Sites_masked`.
 
 **Fit** is the two-sided tail probability of the alt-read count under a beta-binomial model, with the alt share
-free to sit anywhere the copy count allows once up to 3 % mixed-in DNA is granted (`rule_out::tail`). It is
-not the chance that a diplotype is right.
+free to sit anywhere the copy count allows once up to 3 % mixed-in DNA is granted (`rule_out::tail`). Both
+tails are summed term by term. It is not the chance that a diplotype is right.
 
 **How a pair is judged.** Alleles are the star-table rows without `exon9gc`, sorted as text. Pairs are `(a, b)`
 with `a <= b` in that order. At panel site `s` the pair's copy count `k` is the number of times the site's
-name stands in the two rows together. The pair's worst site is the judged site with the smallest
-`Fit[k]`; on a tie the earlier site in file order. The pair fits the panel when no site is judged or that
-smallest fit is at least the cut-off. It fits when it also passes the read-pair step (O1).
+name stands in the two rows together. The pair's worst site is the first judged site, in file order, whose
+`Fit[k]` is tied (see "Ties") with the smallest `Fit[k]` of the pair. The pair's **worst fit** is `Fit[k]` at
+that site. (It is not the bare smallest value: the two can differ in the last digits.) The worst fit is the
+number compared with the cut-off, and the number meant by "highest worst fit" below. The pair fits the panel
+when its worst fit is at least the cut-off. (A list always has a judged site: with none, the block is
+`no_list`.) It fits when it also passes the read-pair step (O1).
 
 **How pairs become diplotypes.** A pair's diplotype key is `copy_multiset("a_b")`: main alleles, sorted. Per
-key: the list of fitting pairs in walk order. The best pair of a key is the one with the highest worst fit;
-on a tie the first in walk order. `Weakest_site` is the best pair's worst site.
+key: the list of fitting pairs in walk order. The best pair of a key is the first pair, in walk order, whose
+worst fit is tied with the highest worst fit among the key's fitting pairs. `Weakest_site` is the best pair's
+worst site.
 
 **The call's failing pair** (when a call option is in the table but not on the list): of all table pairs with
-that key, take first those that pass the read-pair step, then the highest worst fit, then walk order.
+that key, take those that pass the read-pair step when there are any (all of them otherwise, and when the
+step is off). Among these: the first, in walk order, whose worst fit is tied with the highest.
+
+**Ties** (choice O15). `x` is tied with `y` when `|x - y| <= 1e-9 * |y|`, where `y` is the smallest (or the
+highest) value looked for. As code: `fn tied(x: f64, y: f64) -> bool { (x - y).abs() <= 1e-9 * y.abs() }`, the
+same as `list_model.tied`; `y` is always the smallest or the highest value. Fits that are equal on paper come
+out with different last digits (counts `14,26` and `26,14` at two sites that each carry one copy), and not
+the same way in the two programs. So "smallest" and "highest" are never taken bit for bit. The tolerance is
+relative at every size of fit: two tiny fits that are far apart are not tied. Two fits of exactly 0 are.
 
 **`Same_variants`.** Fitting pairs are grouped by the sorted list of all variants of both rows. A group with
 two or more different keys is shown, its names in star-number order. The groups are ordered by comparing
 their lists of names as plain text, name by name. `Printed_by_caller` holds the group's diplotypes that are
-options of today's call. `Chosen_by` is `null` when `Printed_by_caller` is empty or is the whole group; else
-O2, checked in this order: `Resolved_by` = `fragment_phase`, `Resolved_by` = `resolver`, `Call_info` =
-`pick_common_allele`, else `not_recorded`.
-`Separation` is `same_variants` when the diplotype sits in a group with a non-empty `Printed_by_caller`,
-else `no_single_site`.
+options of today's call.
+
+**`Call_narrowed_by`** (choice O2), checked in this order: `Resolved_by` = `fragment_phase` gives
+`read_backed_phasing`; `Resolved_by` = `resolver` gives `resolver`; `Call_info` = `pick_common_allele` gives
+`rare_allele_rule`; else `none_recorded`. It does not look at the groups.
+
+**`Separation`** stands on a described diplotype that is not a call option, when at least one call option is
+on the list and no read separates the two. There are two such cases. Its `Differs_from_call` is `[]`: then it
+is `same_variants` when the diplotype sits in a group with a non-empty `Printed_by_caller`, else
+`no_single_site`. Or its `Differs_from_call` is not empty, but every site in it is without a read
+(`Alt + Ref = 0`): then it is `no_reads_where_they_differ`. The table says the two differ there, and no read
+can tell. In every other case the key is absent. `Call_on_list` need not be true for this: one on-list option
+is enough (choice O9).
+
+**`Masked` and `Sites_masked`** (choice O4). The call path holds, per target site, the alt count before any
+strand test (`a0`), after `--strand-bias-all` (`a1`) and after the noisy-site strand test of `call_cn_var`
+(`a2`). A site is masked by `strand_bias_all` when `a0 > 0` and `a1 = 0`; else by `noisy_var_strand_filter`
+when `a1 > 0` and `a2 = 0`. `Sites_masked` lists these sites in file order. No fit changes: the rule judges
+the raw counts.
 
 **`Described`.** Start with the call's keys that are on the list. Add keys in `Fits` order until there are
 ten in all. Then put them in `Fits` order.
@@ -185,15 +261,22 @@ after the star read as a decimal number (`*4.013` is 4.013); a name that is not 
 
 - `no_list`: `No list: <reasons joined by ", ">.`
 - The count sentence: `No diplotype in the table fits the read counts.` / `One diplotype fits: <d>.` /
-  `<n> diplotypes fit.`
+  `<n> diplotypes fit.` One more form, for when none fits but `Fit_before_caller_sites` is above 0. Then the
+  reads at the panel sites do allow some, and the first form would blame the reads. It is:
+  `No diplotype in the table fits the read counts together with the caller's own counts at the three read-pair sites.`
+- The read-pair sentence, only when `Fit_before_caller_sites` is larger than the number of names in `Fits`:
+  `Before the caller's own counts at the three read-pair sites were applied, <m> fit.`, with `<m>` =
+  `Fit_before_caller_sites`. It stands directly after the count sentence (choice O1).
 - The call sentence: `Today's call <Genotype> is on the list.` (every option on the list) /
   `Today's call <Genotype> is only partly on the list.` (some options) /
   `Today's call <Genotype> is not on the list.` (none).
-- Order: count sentence, then call sentence. But when the call is **not fully** on the list the call
-  sentence comes first (design page, section 6: it is said first). The two are joined by one space.
-- A third sentence, only when exactly two fit, the call is on the list, exactly one described diplotype is
-  not the call, and it differs from the call at exactly one site:
-  ` Only <site> separates <d> from it: <alt> alt / <ref> ref.`
+- Order: count sentence (with the read-pair sentence, when there is one), then call sentence. But when the
+  call is **not fully** on the list the call sentence comes first (design page, section 6: it is said
+  first). The sentences are joined by one space.
+- A last sentence, only when exactly two fit, every option of the call is on the list, exactly one described
+  diplotype is not the call, and it differs from the call at exactly one site. When that site has a read:
+  ` Only <site> separates <d> from it: <alt> alt / <ref> ref.` When it has none, no site separates the two,
+  and the sentence is ` <d> differs from it only at <site>, which has no reads.`
 - With no `Genotype`, or an empty one (possible only with the scope switch off, in the controls): `Call` is
   `[]`, `Call_on_list` is false, and there is no call sentence.
 
@@ -203,7 +286,7 @@ These hold for every block. They are tested in two places:
 
 - **In Rust, from Task 3 on:** the test helper `check_block` (Task 3) checks I1 to I7 on every block that any
   unit test of the new module makes, on the keys the block has at that stage.
-- **By the second program:** `experiments/candidate-set/check_list.py` (Task 1) checks all of I1 to I12 and
+- **By the second program:** `experiments/candidate-set/check_list.py` (Task 1) checks all of I1 to I13 and
   works the whole block out a second time. It runs on the binary's output from Task 6 Step 4 on, when the
   block has its final shape: on the simulated sample, on every block of the controls, and on all 63 real
   samples.
@@ -218,13 +301,21 @@ These hold for every block. They are tested in two places:
 - **I7.** Every `Weakest_site` is a record with `Fit[Copies] >= Cut_off`. Every `Fails_at` record has
   `Fit[Copies] < Cut_off`.
 - **I8.** `Note`, `Cut_off` and `Model` hold the agreed text and numbers.
-- **I9.** The block has exactly the keys of the table above, in that order. No frequency is in it (rule 7).
+- **I9.** The block has exactly the keys of the table above, in that order, and so has every entry inside it
+  (the key lists are in Task 1). No frequency is in it (rule 7). `Phenotype_of_listed` is `n/a` exactly when
+  fewer than two fit.
 - **I10.** `Is_call` is true exactly for the described diplotypes that are on-list options of the call.
   `Differs_from_call` is `null` for all when no option is on the list, and for none otherwise. `Separation`
-  stands only on a non-call entry whose `Differs_from_call` is `[]`.
+  stands only on a non-call entry, and exactly when its `Differs_from_call` is `[]` (then `same_variants` or
+  `no_single_site`) or holds only sites without a read (then `no_reads_where_they_differ`).
 - **I11.** Every diplotype in a `Same_variants` group is in `Fits`; `Printed_by_caller` is part of the group.
 - **I12.** `Caller_sites.<site>.Called` equals the count of that site's name in the record's
   `Variants_called`.
+- **I13.** `Sites_masked` holds only target sites of the panel, each once, in file order. Every `By` is
+  `strand_bias_all` or `noisy_var_strand_filter`. The record's raw count of each has at least one alt read.
+  A site record's `Masked` is the `By` of its site when the site is in `Sites_masked`, and `null` otherwise.
+  `noisy_var_strand_filter` stands only on one of the caller's nine noisy sites (`call_variants::NOISY_VAR`),
+  and `strand_bias_all` never on one of them: each test skips the other's sites.
 - **Rule 8** is tested on the whole output: `cyrius-rs/tests/whole_output.rs` (Task 3) and the three-way
   comparison on 63 samples (Task 8).
 
@@ -245,10 +336,38 @@ All run on 2026-12-11. Nothing here is from a real sample.
   the review are pinned in `test_list_model.py`). For the Rust code these
   values are **PREDICTED** until the Rust tests run. If a Rust value differs, stop and find out why. Do not
   edit the expected value to make it pass.
-- Numbers are compared with the tolerance `1e-12 + 1e-9 * |expected|` (November's rule). The absolute part
-  is needed: the Python tail takes the upper tail as 1 minus the lower, so its tiny values are not exact.
-  So fits far below the cut-off (like 4e-25) are display numbers, checked only to 1e-12. Everything that
-  decides a list (a fit against the cut-off 0.000063) is checked to about 2 parts in 100 million.
+- Numbers are compared with the tolerance `1e-12 + 1e-9 * |expected|` (November's rule). Measured on 1,404
+  made-up count sets, with the real `rule_out::tail` built in a throwaway worktree (since removed): the
+  Rust tail and the Python tail differ by at most 1.5 parts in a million million where the fit is 1e-12 or
+  more (1,118 of them), and by less than 1e-24 below that. The first Python tail (the upper tail as 1 minus
+  the lower) was outside the tolerance at 22 of the 1,404; it is replaced (choice O15). Fits far below the
+  cut-off (like 4e-25) are display numbers, checked only to 1e-12. Everything that decides a list (a fit
+  against the cut-off 0.000063) is checked to about 2 parts in 100 million.
+- A second measurement of the two tails looked at the relative difference at every size of fit: 3,726
+  made-up count sets, depth up to 2,000. The largest relative difference is 8 parts in a million million
+  (7.5e-12), also among the 940 fits below 1e-12, the smallest of them 3e-86. No fit was exactly 0 in either
+  program. So the tie rule (choice O15) needs no absolute part.
+- With the first Python tail the two programs named different weakest sites on the broken arm of control
+  K2 (`--level 0`), at `Described[4]` and `Described[6]`: the review's finding, reproduced. With the tail
+  and the tie rule of this revision, the Python walk fed with the real Rust tails gives the same block as
+  the Python walk on 21 made-up records (K1; both arms of K2, K3 and K6; K9; two near-tie records; two
+  flat records; the eight records of the two pair-choice tests; one record that the read-pair step
+  empties). The Rust walk itself does not exist yet: that it agrees is PREDICTED.
+- The tests of the second program were run against eight versions of it broken on purpose (a plain minimum
+  for the worst site; a plain maximum for the best pair; the first pair as the failing pair; the read-pair
+  step left out of that choice; the old tie rule; the old sentence; no `Separation` for a difference without
+  reads; no guard for missing counts). Each one makes at least one test fail.
+- The call path always holds the three lists of alt counts that the mark of a masked site needs
+  (`var_alt_original`, `main.rs` line 800; `var_alt_after_sba`, line 1156; `var_alt` after `call_cn_var`,
+  line 1161). The simulated sample of `whole_output.rs` has no alt read at any target site, so its
+  `Sites_masked` is `[]` for certain.
+- A second made-up BAM was run through the real call path in the throwaway worktree: the same reads, with
+  the alt base of the noisy site `g.42127473C>T` in one read. A stand-in block showed only the marks. The
+  raw count at the site is `1(0:1),49`, the call stays `*1/*1` PASS, the TSV is the same as without the
+  flag, and the mark is `noisy_var_strand_filter`. With the three lists handed over in the wrong order on
+  purpose, the mark was gone and the test failed. Task 5 pins this as a whole-output test. For that record
+  the second program gives `one_fits`, `*1/*1`, with the masked site as the weakest site: PREDICTED for the
+  Rust block.
 - Even at exact read shares the list is long on the full table. A made-up `*1/*1` at depth 40 gives 56
   diplotypes; a made-up `*2/*4` gives 8. The cause: many rare alleles differ from the call at one homology
   site only, and there 0 alt reads of 40 still fits "1 of 4 copies" (fit 0.00099, cut-off 0.000063). At depth
@@ -263,12 +382,16 @@ this plan and has been run. The body of the Rust walk is **not** written out her
 compiled would be a guess. The implementer writes it to the tests, to the section "The block, field by
 field", and to the Python file, which is the reference line by line.
 
-The Rust text of the tests, of the wiring in `main.rs` and of the example program was compiled on 2026-12-11
-in a throwaway worktree (since removed), with a stand-in for the two new functions (the scope check, then
-`todo!()`). It compiled without an error, and the clippy check showed only the stand-in's own unused
-imports. With the stand-in, the tests that need no walk were run: main 40 of 40 passed, `output_provenance`
-14 of 14, `whole_output` 5 of 6 (the pinned block needs the walk). The 25 tests of the walk were compiled,
-not run: their expected values are PREDICTED from the Python file. If the compiler still objects to the
+The Rust text of this revision (the tests, the wiring in `main.rs` and `types.rs`, `masked_sites`, the
+example program) was compiled on 2026-12-11 in a throwaway worktree (since removed), with a stand-in for the
+two functions this plan does not write out (the scope check, then `todo!()`). It compiled without an error,
+and the clippy check showed only the stand-in's own unused imports. With the stand-in, the tests that need
+no walk were run: main 40 of 40 passed, `output_provenance` 14 of 14, `whole_output` 5 of 7 (the pinned
+block and the masked-site test need the walk), `rule_out` 17 of 17, and `masked_sites_names_the_strand_test`.
+The masked-site test was also run with a fake block in place of the walk: its mark, its raw count, the
+call and its rule-8 part passed on the real wiring. The other 30 tests of
+the new module were compiled, not run: their expected values are PREDICTED from the Python file. If the
+compiler still objects to the
 wording of a test, fix the wording. Never change what a test checks, and never an expected value.
 
 The second program shares this plan's reading of the design. It catches coding faults. It does not catch a
@@ -285,16 +408,16 @@ All paths from the worktree root `/home/parlar_ai/dev/cyrius-rs-candidate-set`.
 | `cyrius-rs/src/caller/candidate_ranking.rs` | changed by cherry-pick | Four helpers and one field opened to the crate (`fe3dad3`). No logic change. |
 | `cyrius-rs/src/caller/diplotype_list.rs` | new | The walk over all pairs and the block. One job: finished call in, JSON block out. |
 | `cyrius-rs/src/caller/mod.rs` | changed | Two `pub mod` lines. |
-| `cyrius-rs/src/types.rs` | changed | One field in `FeatureFlags`. |
-| `cyrius-rs/src/main.rs` | changed | The flag, `diplotype_list_json` (panic guard), the insert into the record. |
+| `cyrius-rs/src/types.rs` | changed | One field in `FeatureFlags`; one field in `D6Call` (`strand_masked`). |
+| `cyrius-rs/src/main.rs` | changed | The flag, the masked sites of a call, `diplotype_list_json` (panic guard), the insert into the record. |
 | `cyrius-rs/src/caller/match_star_allele.rs` | changed | Three test literals of `FeatureFlags` get the new field. |
 | `cyrius-rs/tests/output_provenance.rs` | changed | `FLAG_NAMES` 15 to 16. |
-| `cyrius-rs/tests/whole_output.rs` | changed | Pinned `Flags` text; 7th case of test 4; two new tests: the block of the simulated sample, and `no_list` on a sample without a call. |
+| `cyrius-rs/tests/whole_output.rs` | changed | Pinned `Flags` text; 7th case of test 4; three new tests: the block of the simulated sample, `no_list` on a sample without a call, and (Task 5) the mark of a strand-masked site on a second made-up BAM. |
 | `cyrius-rs/examples/diplotype_list_counts.rs` | new | Runs the block on a caller JSON, with switches that break the rule on purpose (for the controls). |
 | `experiments/candidate-set/list_model.py` | with this plan | The block worked out a second time (Python). |
 | `experiments/candidate-set/plan_numbers.py`, `plan_numbers.out` | with this plan | Where this plan's expected values come from. |
-| `experiments/candidate-set/test_list_model.py` | with this plan | Pins the second program's own numbers (12 tests, run). |
-| `experiments/candidate-set/check_list.py` | new | Compares a caller JSON's block with the second program; checks I1 to I12. |
+| `experiments/candidate-set/test_list_model.py` | with this plan | Pins the second program's own numbers (19 tests, run). |
+| `experiments/candidate-set/check_list.py` | new | Compares a caller JSON's block with the second program; checks I1 to I13. |
 | `experiments/candidate-set/controls.py`, `controls.txt` | new | The controls of Task 7 and their output. |
 | `experiments/candidate-set/run_63.py`, `compare_runs.py`, `read_result.py`, `RESULT.md`, `look63.tsv` | new | The 63-sample look of Task 8. |
 | `README.md` | changed | One row in the flag table. |
@@ -310,14 +433,18 @@ All paths from the worktree root `/home/parlar_ai/dev/cyrius-rs-candidate-set`.
 
 **Interfaces:**
 - Consumes: `list_model.Model(repo, eps=None, rho=None, mix=None, level=None)`;
-  `Model.block(rec, star=None, use_scope=True, caller_sites=True) -> dict`; `Model.panel` (list of
-  `(name, homology)`); `Model.star` (allele -> list of variants); `list_model.genotype_key(text) -> tuple`;
-  `list_model.order_key(key)`; `list_model.DESCRIBED_MAX`; `list_model.NOTE`.
+  `Model.block(rec, star=None, use_scope=True, caller_sites=True, masked=()) -> dict` (`masked`: pairs
+  `(site, test)`); `Model.panel` (list of `(name, homology)`); `Model.star` (allele -> list of variants);
+  `list_model.genotype_key(text) -> tuple`; `list_model.order_key(key)`; `list_model.parse_count(text)`;
+  `list_model.DESCRIBED_MAX`; `list_model.NOTE`; `list_model.MASKS` (the two test names);
+  `list_model.NOISY_SITES` (the caller's nine noisy sites); `list_model.CALLER_SITES`.
 - Produces: `check_list.py CALL.json [--no-caller-sites] [--no-scope] [--level X] [--rho X] [--mix X]`, exit
-  code 0 only when it checked at least one block, every block agrees and I1 to I12 hold; 1 otherwise. One
+  code 0 only when it checked at least one block, every block agrees and I1 to I13 hold; 1 otherwise. One
   line per sample on stdout: `<sample>\t<Status>\tagree` or
   `<sample>\t<Status>\tDIFFERS: <first field that differs>` or `<sample>\t-\tNO BLOCK`. Also importable:
-  `check_list.invariants(block, record=None) -> list[str]` (empty when all hold; I12 needs the record) and
+  `check_list.invariants(block, record=None, model=None) -> list[str]` (empty when all hold; I12 and the
+  raw-count part of I13 need the record; `model` is the `list_model.Model` the block was made for, and
+  `None` means the agreed numbers) and
   `check_list.compare(got, want) -> str | None` (the first field that differs).
 
 - [ ] **Step 1: Read the tests of the model**
@@ -373,6 +500,11 @@ def test_table_sizes():
     assert len(M.panel) == 159 and sum(1 for p in M.panel if p[1]) == 19
     assert len(M.star) == 213 and sum(1 for t in M.star.values() if "exon9gc" in t) == 6
     assert M.level == 0.01 / 159 == 6.289308176100629e-05
+    # The nine noisy sites are the caller's own list (`call_variants::NOISY_VAR`), in its order.
+    import re
+    src = open(os.path.join(REPO, "cyrius-rs", "src", "caller", "call_variants.rs")).read()
+    body = re.search(r"pub const NOISY_VAR: &\[&str\] = &\[(.*?)\];", src, re.S).group(1)
+    assert tuple(re.findall(r'"([^"]+)"', body)) == lm.NOISY_SITES and len(lm.NOISY_SITES) == 9
 
 
 def test_tiny_cases_give_the_design_page_lists():
@@ -397,10 +529,11 @@ def test_c2_is_described_as_the_design_page_sketches_it():
     assert (other["Diplotype"], other["Is_call"], call["Diplotype"], call["Is_call"]) == ("*2/*4", False, "*4/*65", True)
     w = other["Weakest_site"]
     assert (w["Site"], w["Alt"], w["Ref"], w["Of"], w["Copies"]) == (S100, 22, 4, 2, 1)
-    assert close(w["Fit"][1], 0.007938417663664321) and close(call["Weakest_site"]["Fit"][2], 0.059974315540111046)
+    assert close(w["Fit"][1], 0.007938417663665017) and close(call["Weakest_site"]["Fit"][2], 0.059974315540111046)
+    assert w["Masked"] is None and b["Sites_masked"] == []
     d = other["Differs_from_call"]
     assert len(d) == 1 and (d[0]["Site"], d[0]["Copies"], d[0]["Copies_call"]) == (S100, [1], [2])
-    assert call["Differs_from_call"] == []
+    assert call["Differs_from_call"] == [] and "Separation" not in other and "Separation" not in call
     assert b["In_words"] == ("2 diplotypes fit. Today's call *4/*65 is on the list. "
                              "Only g.42130692G>A separates *2/*4 from it: 22 alt / 4 ref.")
 
@@ -413,8 +546,10 @@ def test_none_fits_shows_where_the_call_fails_and_suggests_nothing():
     assert (entry["In_table"], entry["On_list"]) == (True, False)
     assert [(r["Site"], r["Alt"], r["Ref"], r["Copies"]) for r in entry["Fails_at"]] == [(S4181, 0, 30, 1), (S100, 0, 30, 1)]
     assert b["In_words"] == "Today's call *1/*4 is not on the list. No diplotype in the table fits the read counts."
-    assert b["Note"] == lm.NOTE == ("exploratory; reads lost in mapping are not in the model; this is not a PASS; "
-                                    "a fit is not the chance that a diplotype is right; the order of the list means nothing")
+    assert b["Note"] == lm.NOTE == (
+        "exploratory; reads lost in mapping are not in the model; "
+        "the caller's counts at the three read-pair sites are taken as they are; this is not a PASS; "
+        "a fit is not the chance that a diplotype is right; the order of the list means nothing")
 
 
 def test_full_table_exact_pair_and_the_fixture_site():
@@ -447,6 +582,17 @@ def test_the_read_pair_step():
     assert bad["Call_on_list"] is False
     assert bad["Call"][0]["Fails_at"] == []
     assert [(r["Site"], r["Copies"], r["Called"]) for r in bad["Call"][0]["Fails_at_caller_sites"]] == [("g.42126938C>T", 1, 0)]
+    # The sentence says when the list rests on the caller's own counts at the read-pair sites.
+    before = " Before the caller's own counts at the three read-pair sites were applied, 95 fit."
+    assert once["In_words"] == "11 diplotypes fit." + before + " Today's call *1/*27 is on the list."
+    assert never["In_words"] == "56 diplotypes fit." + before + " Today's call *1/*1 is on the list."
+    assert bad["In_words"] == "Today's call *1/*27 is not on the list. 56 diplotypes fit." + before
+    assert off["In_words"] == "95 diplotypes fit. Today's call *1/*1 is on the list."
+    three = M.block(record(c, toks * 3, "*1/*27"))        # a count no table pair has: the step removes all 95
+    assert (three["Status"], three["Fit_before_caller_sites"]) == ("none_fits", 95)
+    assert three["In_words"] == ("Today's call *1/*27 is not on the list. No diplotype in the table fits the read "
+                                 "counts together with the caller's own counts at the three read-pair sites." + before)
+    assert three["Call"][0]["Fails_at"] == [] and len(three["Call"][0]["Fails_at_caller_sites"]) == 1
 
 
 def test_same_variants_split_differently():
@@ -454,14 +600,16 @@ def test_same_variants_split_differently():
     b = M.block(record(c, toks, "*1/*32"))
     assert (len(b["Fits"]), b["Fit_before_caller_sites"], b["Not_described"], len(b["Described"])) == (14, 51, 4, 10)
     assert b["Fits"][:3] == ["*1/*32", "*27/*41", "*27/*138"] and b["Fits"][-1] == "*119/*162"
-    assert b["Same_variants"] == [{"Diplotypes": ["*1/*32", "*27/*41", "*119/*162"],
-                                   "Printed_by_caller": ["*1/*32"], "Chosen_by": "not_recorded"}]
+    assert b["Same_variants"] == [{"Diplotypes": ["*1/*32", "*27/*41", "*119/*162"], "Printed_by_caller": ["*1/*32"]}]
+    assert b["Call_narrowed_by"] == "none_recorded"
     by_name = {d["Diplotype"]: d for d in b["Described"]}
     assert by_name["*27/*41"]["Differs_from_call"] == [] and by_name["*27/*41"]["Separation"] == "same_variants"
     assert [r["Site"] for r in by_name["*27/*138"]["Differs_from_call"]] == ["g.42126647C>T"]
     for extra, want in (({"Resolved_by": "fragment_phase"}, "read_backed_phasing"), ({"Resolved_by": "resolver"}, "resolver"),
-                        ({"Call_info": "pick_common_allele"}, "rare_allele_rule")):
-        assert M.block(record(c, toks, "*1/*32", **extra))["Same_variants"][0]["Chosen_by"] == want
+                        ({"Call_info": "pick_common_allele"}, "rare_allele_rule"),
+                        ({"Resolved_by": "resolver", "Call_info": "pick_common_allele"}, "resolver")):
+        narrowed = M.block(record(c, toks, "*1/*32", **extra))
+        assert narrowed["Call_narrowed_by"] == want and "Chosen_by" not in narrowed["Same_variants"][0]
     both = M.block(record(c, toks, "*1/*32;*27/*41"))
     assert both["Call_on_list"] is True and both["Same_variants"][0]["Printed_by_caller"] == ["*1/*32", "*27/*41"]
 
@@ -476,6 +624,7 @@ def test_scope_and_unreadable_counts():
     b = M.block(record(dict(c, **{SITE: "many"}), toks, "*1/*2"))
     assert (b["Status"], b["Reason"], b["In_words"]) == ("no_list", [f"counts_unreadable: {SITE}"],
                                                          f"No list: counts_unreadable: {SITE}.")
+    assert M.block(record(None, [], "*1/*1"), use_scope=False)["Reason"] == ["no_counts"]
     half = M.block(record({n: "20,20" for n, _ in M.panel}, [], "*1/*2"))
     assert half["Status"] == "none_fits" and len(half["Call"][0]["Fails_at"]) == 157
 
@@ -491,7 +640,10 @@ def test_a_variant_on_both_copies_needs_the_callers_count_of_two():
     assert (len(once["Fits"]), once["Fits"][0], once["Call_on_list"], "*27/*27" in once["Fits"]) == (11, "*1/*27", False, False)
     assert once["Call"][0]["Fails_at"] == []
     assert once["Call"][0]["Fails_at_caller_sites"] == [{"Site": "g.42126938C>T", "Raw": None, "Copies": 2, "Called": 1}]
-    assert once["In_words"] == "Today's call *27/*27 is not on the list. 11 diplotypes fit."
+    assert once["In_words"] == ("Today's call *27/*27 is not on the list. 11 diplotypes fit. "
+                                "Before the caller's own counts at the three read-pair sites were applied, 95 fit.")
+    assert twice["In_words"] == ("One diplotype fits: *27/*27. Before the caller's own counts at the three read-pair "
+                                 "sites were applied, 95 fit. Today's call *27/*27 is on the list.")
 
 
 def test_a_call_partly_on_the_list():
@@ -499,10 +651,20 @@ def test_a_call_partly_on_the_list():
     b = M.block(record(c, toks, "*2/*4;*1/*1"))
     assert b["Call_on_list"] is False and b["Same_variants"] == []
     assert [(e["Diplotype"], e["In_table"], e["On_list"]) for e in b["Call"]] == [("*2/*4", True, True), ("*1/*1", True, False)]
-    assert b["In_words"] == "Today's call *2/*4;*1/*1 is only partly on the list. 8 diplotypes fit."
+    assert b["In_words"] == ("Today's call *2/*4;*1/*1 is only partly on the list. 8 diplotypes fit. "
+                             "Before the caller's own counts at the three read-pair sites were applied, 9 fit.")
     assert (b["Described"][0]["Diplotype"], b["Described"][0]["Is_call"], b["Described"][0]["Differs_from_call"]) == ("*2/*4", True, [])
     assert [r["Site"] for r in b["Described"][1]["Differs_from_call"]] == ["g.42129910C>G"]
     assert len(b["Call"][1]["Fails_at"]) == 7 and b["Call"][1]["Fails_at_caller_sites"] == []
+    # One on-list option is enough for the comparison, and so for `Separation` (review finding 5).
+    c, toks = exact(("*1", "*32"))
+    b = M.block(record(c, toks, "*1/*32;*2/*4"))
+    assert b["Call_on_list"] is False
+    assert [(e["Diplotype"], e["On_list"]) for e in b["Call"]] == [("*1/*32", True), ("*2/*4", False)]
+    by_name = {d["Diplotype"]: d for d in b["Described"]}
+    assert by_name["*27/*41"]["Differs_from_call"] == [] and by_name["*27/*41"]["Separation"] == "same_variants"
+    assert by_name["*1/*32"]["Is_call"] is True and "Separation" not in by_name["*1/*32"]
+    assert b["Same_variants"] == [{"Diplotypes": ["*1/*32", "*27/*41", "*119/*162"], "Printed_by_caller": ["*1/*32"]}]
 
 
 def test_no_read_at_any_site_gives_no_list():
@@ -522,6 +684,110 @@ def test_depth_decides_how_long_the_list_is():
     assert M.block(record(flat(100, {}), [], "*1/*1"))["Fits"] == ["*1/*1"]
 
 
+def test_the_tail_sums_both_tails():
+    # A tiny upper tail is a small number, not zero (the page's own tail, 1 minus the lower, gives 0.0 here).
+    assert close(M.tail(40, 0, 0, 2), 2.2311665907887433e-23) and float(M.page.tail(40, 0, 0, 2)) == 0.0
+    # Where the page's tail is not tiny the two agree.
+    for alt, ref, k, n in ((22, 4, 1, 2), (22, 4, 2, 2), (0, 46, 1, 2), (64, 306, 1, 2), (3, 27, 1, 4), (20, 20, 1, 2)):
+        assert lm.tied(M.tail(alt, ref, k, n), float(M.page.tail(alt, ref, k, n))), (alt, ref, k, n)
+    # Mirror counts give the same fit up to float noise: equal by the tie rule, not always equal bit for bit.
+    assert lm.tied(M.tail(14, 26, 1, 2), M.tail(26, 14, 1, 2)) and M.tail(14, 26, 1, 2) != M.tail(26, 14, 1, 2)
+    # The tie rule is relative at every size of fit: two tiny fits that are far apart are not tied.
+    assert not lm.tied(1e-20, 1e-14) and not lm.tied(1e-14, 1e-20) and lm.tied(1e-20 * (1 + 1e-11), 1e-20)
+    assert lm.tied(0.0, 0.0) and not lm.tied(1e-300, 0.0)
+
+
+def test_near_ties_go_to_the_earlier_site():
+    # g.42127941G>A stands before g.42130692G>A in the site file. `*2/*4` carries each on one copy.
+    c, toks = exact(("*2", "*4"))
+    for first, second in (("26,14", "14,26"), ("14,26", "26,14")):
+        b = M.block(record(dict(c, **{S2851: first, S100: second}), toks, "*2/*4"))
+        w = [d for d in b["Described"] if d["Is_call"]][0]["Weakest_site"]
+        assert (w["Site"], w["Raw"], w["Copies"]) == (S2851, first, 1) and close(w["Fit"][1], 0.2647350357148512)
+
+
+# Two made-up tables for the choice between two table pairs of one diplotype. R1 stands before R2 in the site
+# file. In T1 the first pair of `*1/*2` in walk order (`*1`+`*2`) has its worst site at R2 and the second
+# (`*1.002`+`*2`) at R1. In T2 it is the other way round.
+R1, R2, CS = S2851, S100, "g.42126938C>T"
+T1 = {"*1": [], "*1.002": [R1, R2], "*2": [R2]}
+T2 = {"*1": [R1, R2], "*1.002": [], "*2": [R2]}
+
+
+def test_the_best_pair_of_a_diplotype_and_its_ties():
+    def weakest(table, c1, c2):
+        b = M.block(record(flat(30, {R1: c1, R2: c2}), [], "*1/*2"), star=table)
+        assert (b["Fits"], b["Pairs_tested"], b["Pairs_fit"]) == (["*1/*1", "*1/*2", "*2/*2"], 6, 4)
+        w = [d for d in b["Described"] if d["Is_call"]][0]["Weakest_site"]
+        return w["Site"], w["Raw"], w["Copies"], w["Fit"][w["Copies"]]
+    # Mirror counts: the two pairs' worst fits are equal on paper. The first pair in walk order is shown,
+    # whichever of the two comes out larger in the last digits.
+    assert M.tail(5, 25, 1, 2) != M.tail(25, 5, 1, 2) and lm.tied(M.tail(5, 25, 1, 2), M.tail(25, 5, 1, 2))
+    site, raw, copies, fit = weakest(T1, "5,25", "25,5")
+    assert (site, raw, copies) == (R2, "25,5", 1) and close(fit, 0.007451843067882385)
+    site, raw, copies, fit = weakest(T2, "5,25", "25,5")
+    assert (site, raw, copies) == (R1, "5,25", 1) and close(fit, 0.007451843067882386)
+    # Not tied: the pair with the higher worst fit is shown, here the second in walk order.
+    site, raw, copies, fit = weakest(T1, "4,26", "27,3")
+    assert (site, raw, copies) == (R1, "4,26", 1) and close(fit, 0.002505207850369804)
+
+
+def test_the_failing_pair_of_the_call_and_its_ties():
+    def fails(table, c1, c2):
+        b = M.block(record(flat(40, {R1: c1, R2: c2}), [], "*1/*2"), star=table)
+        assert (b["Fits"], b["Call_on_list"]) == (["*2/*2"], False)
+        e = b["Call"][0]
+        return [(r["Site"], r["Alt"], r["Ref"], r["Copies"]) for r in e["Fails_at"]], e["Fails_at_caller_sites"]
+    # Mirror counts, both pairs fail: tied, so the first pair in walk order is shown.
+    assert M.tail(2, 40, 1, 2) != M.tail(40, 2, 1, 2) and lm.tied(M.tail(2, 40, 1, 2), M.tail(40, 2, 1, 2))
+    assert fails(T1, "2,40", "40,2") == ([(R2, 40, 2, 1)], [])
+    assert fails(T2, "2,40", "40,2") == ([(R1, 2, 40, 1)], [])
+    # Not tied: the pair that comes closest (the higher worst fit) is shown, here the second in walk order.
+    assert fails(T1, "3,37", "39,1") == ([(R1, 3, 37, 1)], [])
+    # A pair that passes the read-pair step goes before one that does not, also when its fit is lower.
+    only_first_passes = {"*1": [], "*1.002": [R1, R2, CS], "*2": [R2]}
+    assert fails(only_first_passes, "3,37", "39,1") == ([(R2, 39, 1, 1)], [])
+    # When no pair passes that step, all are looked at, and the block shows both kinds of failure.
+    none_passes = {"*1": [CS], "*1.002": [R1, R2, CS], "*2": [R2]}
+    assert fails(none_passes, "3,37", "39,1") == ([(R1, 3, 37, 1)], [{"Site": CS, "Raw": None, "Copies": 1, "Called": 0}])
+
+
+def test_a_site_without_reads_is_not_called_the_separator():
+    over = {S100: "0,0", S1847: "14,13", S2851: "13,15", S4181: "28,0"}
+    b = M.block(record(flat(28, over), [], "*4/*65"), star=TINY)
+    assert (b["Status"], b["Fits"], b["Sites_no_reads"]) == ("several_fit", ["*2/*4", "*4/*65"], [S100])
+    d = b["Described"][0]["Differs_from_call"]
+    assert [(r["Site"], r["Alt"], r["Ref"], r["Copies"], r["Copies_call"]) for r in d] == [(S100, 0, 0, [1], [2])]
+    assert b["In_words"] == ("2 diplotypes fit. Today's call *4/*65 is on the list. "
+                             "*2/*4 differs from it only at g.42130692G>A, which has no reads.")
+    # The same is said in the entry itself, however many fit.
+    assert b["Described"][0]["Separation"] == "no_reads_where_they_differ" and "Separation" not in b["Described"][1]
+
+
+def test_a_masked_site_says_so():
+    c, toks = exact(("*2", "*4"))
+    rec = record(dict(c, **{SITE: "40,0"}), toks, "*2/*4")
+    b = M.block(rec, masked=[(SITE, "strand_bias_all")])
+    fails = b["Call"][0]["Fails_at"]
+    assert [(r["Site"], r["Masked"]) for r in fails] == [(SITE, "strand_bias_all")]
+    assert list(fails[0]) == ["Site", "Raw", "Alt", "Ref", "Of", "Fit", "Called", "Masked", "Copies"]
+    assert b["Sites_masked"] == [{"Site": SITE, "By": "strand_bias_all"}]
+    plain = M.block(rec)
+    assert plain["Call"][0]["Fails_at"][0]["Masked"] is None and plain["Sites_masked"] == []
+    assert plain["Status"] == b["Status"] == "none_fits"   # the mark changes no fit: the rule judges raw counts
+
+
+def test_the_block_has_the_agreed_keys_in_order():
+    c, toks = exact(("*1", "*32"))
+    b = M.block(record(c, toks, "*1/*32"))
+    assert list(b) == ["Status", "Note", "In_words", "Shape", "Cut_off", "Model", "Pairs_tested", "Pairs_fit",
+                       "Fit_before_caller_sites", "Fits", "Call_on_list", "Call", "Call_narrowed_by", "Described",
+                       "Not_described", "Same_variants", "Caller_sites", "Sites_judged", "Sites_no_reads",
+                       "Sites_masked", "No_counts"]
+    assert list(b["Same_variants"][0]) == ["Diplotypes", "Printed_by_caller"]
+    assert list(M.block(record(c, toks, "*1/*2x2", Total_CN=5))) == ["Status", "Note", "In_words", "Reason"]
+
+
 if __name__ == "__main__":
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
     for name, f in tests:
@@ -533,8 +799,8 @@ if __name__ == "__main__":
 - [ ] **Step 2: Run it**
 
 Run: `cd /home/parlar_ai/dev/cyrius-rs-candidate-set && python3 -P -B experiments/candidate-set/test_list_model.py`
-Expected: twelve `ok` lines, then `12 tests passed` (about half a minute; it passed on 2026-12-11). If a test
-fails, the model and this plan disagree: stop and report. Do not edit an expected value.
+Expected: nineteen `ok` lines, then `19 tests passed` (about 40 seconds; it passed on 2026-12-11). If a
+test fails, the model and this plan disagree: stop and report. Do not edit an expected value.
 
 - [ ] **Step 3: Write the checker**
 
@@ -543,28 +809,59 @@ Create `experiments/candidate-set/check_list.py`. It must do exactly this:
 1. Read `CALL.json` as `{sample: record}`. If the top level has the key `Total_CN`, treat it as one record
    with the sample name `sample`.
 2. For each record: if it has no key `Diplotype_list`, print the `NO BLOCK` line; that fails the run. Else
-   build `want = Model(repo, eps, rho, mix, level).block(record, use_scope=not no_scope,
-   caller_sites=not no_caller_sites)` and take `got = record["Diplotype_list"]`.
-3. `invariants(got, record)`: check I1 to I12 of this plan. I9 checks the keys and their order, at the top
-   and inside every entry (`Described`, `Call`, `Same_variants`, `Caller_sites`, `Model`, the site records).
-   The top keys of a full block:
-   `Status, Note, In_words, Shape, Cut_off, Model, Pairs_tested, Pairs_fit, Fit_before_caller_sites, Fits,
-   Call_on_list, Call, Described, Not_described, Phenotype_of_listed, Same_variants, Caller_sites,
-   Sites_judged, Sites_no_reads, No_counts`. For `no_list`: `Status, Note, In_words, Reason`. I3 uses
-   `lm.order_key(lm.genotype_key(name))`. I8 uses `lm.NOTE`, `0.01 / 159` and the three numbers
-   `0.0004, 0.023, 0.03` unless an option changed them. I12 is left out when no record is given.
+   take `got = record["Diplotype_list"]`, build `model = Model(repo, eps, rho, mix, level)` once from the
+   options, and build `want = model.block(record, use_scope=not no_scope,
+   caller_sites=not no_caller_sites, masked=marks)`. `marks` is the list of
+   `(Site, By)` pairs of `got["Sites_masked"]` when that is a list of objects that each hold exactly those
+   two keys as text, and `()` otherwise. (The record does not hold the masked sites, so the second program
+   takes them from the block; I13 checks them.)
+3. `invariants(got, record, model)`: check I1 to I13 of this plan. Every failed invariant is one text that
+   starts with its number, like `I9: ...`.
+   - I3 uses `lm.order_key(lm.genotype_key(name))`.
+   - I8 uses `lm.NOTE` and the numbers of `model`: `model.level` for `Cut_off`, and `model.page.EPS`,
+     `model.page.RHO`, `model.page.MIX` for `Model`. With `model=None` these are `0.01 / 159` and
+     `0.0004, 0.023, 0.03`. Numbers are compared as in point 4.
+   - I9 checks the keys and their order, at the top and inside every entry. The top keys of a full block:
+     `Status, Note, In_words, Shape, Cut_off, Model, Pairs_tested, Pairs_fit, Fit_before_caller_sites, Fits,
+     Call_on_list, Call, Call_narrowed_by, Described, Not_described, Phenotype_of_listed, Same_variants,
+     Caller_sites, Sites_judged, Sites_no_reads, Sites_masked, No_counts`. For `no_list`:
+     `Status, Note, In_words, Reason`. Inside:
+     - `Model`: `Misread, Spread, Mixed_in_max`.
+     - a `Call` entry: `Diplotype, In_table, On_list`; then `Fails_at, Fails_at_caller_sites`, both or
+       neither: both exactly when `In_table` is true and `On_list` is false.
+     - a `Fails_at_caller_sites` entry: `Site, Raw, Copies, Called`.
+     - a `Described` entry: `Diplotype, Is_call, Activity_score, Predicted_phenotype, Weakest_site,
+       Differs_from_call`; then `Separation`, when it stands (I10).
+     - a `Same_variants` entry: `Diplotypes, Printed_by_caller`.
+     - `Caller_sites`: the three names of `lm.CALLER_SITES` in that order, each with `Raw, Called`.
+     - a `Sites_masked` entry: `Site, By`.
+     - a site record: `Site, Raw, Alt, Ref, Of, Fit, Called, Masked`; then `Copies` (in `Weakest_site`,
+       `Fails_at` and `Differs_from_call`); then `Copies_call` (in `Differs_from_call` only).
+
+     I9 also checks: `Phenotype_of_listed` is one of `n/a`, `same_effect`, `different_effect`,
+     `unknown_effect`, and it is `n/a` exactly when `len(Fits) < 2`; `Activity_score` and
+     `Predicted_phenotype` are text.
+   - I13 uses `lm.MASKS`, `lm.NOISY_SITES`, `Model.panel` (a target site is an entry that is not homology)
+     and `lm.parse_count(record["Variant_raw_count"][site])`; its `Masked` part walks every site record of
+     the block (`Weakest_site`, `Differs_from_call`, `Fails_at`).
+   - I12 and the raw-count part of I13 are left out when no record is given.
+   - A value of the wrong kind (a text where a list is wanted, a missing key) is a failed invariant, never
+     a crash: the function always returns its list.
 4. `compare(got, want)`: walk both values together. Objects: over the union of the keys of both (the order
    of keys is I9's job, not this one's); a key in only one of them is a difference. Lists: a different
-   length is a difference. Numbers: equal when `abs(got - want) <= 1e-12 + 1e-9 * abs(want)`. Everything
-   else: equal by `==`. Three keys of `got` are left out of the walk, because the second program does not
-   work them out: `Phenotype_of_listed` at the top, `Activity_score` and `Predicted_phenotype` in each
-   `Described` entry; check only that the first is one of `n/a`, `same_effect`, `different_effect`,
-   `unknown_effect` and that the other two are text. Return the path of the first field that differs, like
+   length is a difference. Numbers: equal when `abs(got - want) <= 1e-12 + 1e-9 * abs(want)`; a whole number
+   and a decimal number compare by value. Kinds must match first: `true` and `false` are never numbers (in
+   Python `True == 1`, so test for `bool` before anything else), `null` equals only `null`, and a number
+   never equals a text. A mismatch of kind is a difference, not a crash. Everything else: equal by `==`.
+   Three keys of `got` are left out of the walk, because the second program does not work them out:
+   `Phenotype_of_listed` at the top, `Activity_score` and `Predicted_phenotype` in each `Described` entry
+   (I9 checks what can be checked of them). Return the path of the first field that differs, like
    `Described[1].Weakest_site.Fit[1]`, or `None`.
 5. Print one line per sample as in "Produces". Exit 1 if any line says `DIFFERS` or `NO BLOCK`, if any
    invariant fails (print each failed invariant as `<sample>\tINVARIANT\t<text>`), or if no block was
-   checked at all. Exit 0 otherwise. No rule forgives a difference near the cut-off: a difference is a
-   difference, and its cause is looked up by hand.
+   checked at all. Exit 0 otherwise. Nothing goes to stderr on a wrong block: a traceback means the checker
+   itself is broken. No rule forgives a difference near the cut-off: a difference is a difference, and its
+   cause is looked up by hand.
 
 - [ ] **Step 4: Prove the checker can fail**
 
@@ -582,7 +879,7 @@ def caller_shape(b):
     for k, v in b.items():
         out[k] = v
         if k == "Not_described":
-            out["Phenotype_of_listed"] = "n/a"
+            out["Phenotype_of_listed"] = "n/a" if len(b["Fits"]) < 2 else "same_effect"
     out["Described"] = [{"Diplotype": d["Diplotype"], "Is_call": d["Is_call"], "Activity_score": "1.0",
                          "Predicted_phenotype": "x", **{k: v for k, v in d.items() if k not in ("Diplotype", "Is_call")}}
                         for d in b["Described"]]
@@ -604,11 +901,28 @@ bad = json.loads(json.dumps(good)); bad["Described"][1]["Is_call"] = True
 print("a wrong Is_call:", check_list.invariants(bad, rec)[:1])
 bad = json.loads(json.dumps(good)); bad["Caller_sites"]["g.42126938C>T"]["Called"] += 1
 print("a wrong Called:", check_list.invariants(bad, rec)[:1])
+bad = json.loads(json.dumps(good)); bad["Described"][0]["Weakest_site"]["Masked"] = "strand_bias_all"
+print("a mark on a site that is not in Sites_masked:", check_list.invariants(bad, rec)[:1])
+bad = json.loads(json.dumps(good)); bad["Sites_masked"] = [{"Site": t.SITE, "By": "strand_bias_all"}]
+print("a masked site without an alt read:", check_list.invariants(bad, rec)[:1])
+rec2 = t.record(dict(c, **{t.SITE: "40,0"}), toks, "*2/*4")   # the same record with alt reads at SITE
+bad = json.loads(json.dumps(good)); bad["Sites_masked"] = [{"Site": t.SITE, "By": "noisy_var_strand_filter"}]
+print("the noisy-site mark on a site that is not noisy:", [x for x in check_list.invariants(bad, rec2) if x.startswith("I13")][:1])
+bad = json.loads(json.dumps(good)); bad["Phenotype_of_listed"] = "n/a"
+print("n/a with eight that fit:", check_list.invariants(bad, rec)[:1])
+bad = json.loads(json.dumps(good)); bad["Call_on_list"] = 1
+print("1 where true is wanted:", check_list.compare(bad, want))
+bad = json.loads(json.dumps(good)); bad["Described"] = "none"
+print("a text where a list is wanted:", check_list.invariants(bad, rec)[:1], check_list.compare(bad, want))
+print("the agreed numbers against a changed model:", check_list.invariants(good, rec, lm.Model(".", level=0.0))[:1])
+loose = caller_shape(lm.Model(".", level=0.0).block(rec))
+print("a block made with a changed number, checked with it:", [x for x in check_list.invariants(loose, rec, lm.Model(".", level=0.0)) if x.startswith("I8")])
 EOF
 ```
 
-Expected: the first line shows `[] None`. Each of the six other lines shows a failed invariant or a named
-field, not `[] None`. A checker that passes a tampered block is not a checker: fix it before going on.
+Expected: the first line shows `[] None`, and the last line shows `[]`. Each of the thirteen lines between
+them shows a failed invariant or a named field, not `[] None` and not an empty list; no line is a traceback.
+A checker that passes a tampered block is not a checker: fix it before going on.
 
 Then the whole program on two files that hold no block (made-up records only):
 
@@ -707,8 +1021,9 @@ and the descriptions come in Tasks 4 to 6. Rule 8 is under test from this task o
 
 **Files:**
 - Create: `cyrius-rs/src/caller/diplotype_list.rs`
-- Modify: `cyrius-rs/src/caller/mod.rs`, `cyrius-rs/src/types.rs:541-543`, `cyrius-rs/src/main.rs` (flag at
-  line 160, `feature_flags` at 164-184, new function after `evidence_json`, insert at 1829-1835, tests at
+- Modify: `cyrius-rs/src/caller/mod.rs`, `cyrius-rs/src/types.rs:541-543` (the flag) and `:401,449` (the
+  `D6Call` field), `cyrius-rs/src/main.rs` (flag at line 160, `feature_flags` at 164-184, the masked sites
+  at 842, 1073, 1498 and 1531, new function after `evidence_json`, insert at 1829-1835, tests at
   2573-2609), `cyrius-rs/src/caller/match_star_allele.rs:1190,1232,1732`,
   `cyrius-rs/tests/output_provenance.rs:114-130`, `cyrius-rs/tests/whole_output.rs:146-151,672-679`,
   `README.md:281`
@@ -720,7 +1035,7 @@ and the descriptions come in Tasks 4 to 6. Rule 8 is under test from this task o
 - Produces, in `cyrius_rs::caller::diplotype_list`:
 
 ```rust
-pub const NOTE: &str = "exploratory; reads lost in mapping are not in the model; this is not a PASS; a fit is not the chance that a diplotype is right; the order of the list means nothing";
+pub const NOTE: &str = "exploratory; reads lost in mapping are not in the model; the caller's counts at the three read-pair sites are taken as they are; this is not a PASS; a fit is not the chance that a diplotype is right; the order of the list means nothing";
 pub const CALLER_SITES: [&str; 3] = ["g.42126938C>T", "g.42127526C>T", "g.42127556T>C"];
 pub const NO_COUNTS: [&str; 1] = ["exon9gc"];
 pub const DESCRIBED_MAX: usize = 10;
@@ -733,6 +1048,7 @@ pub struct CallFacts<'a> {
     pub uncallable: Option<&'a [String]>,                   // `Uncallable_target_sites`
     pub resolved_by: Option<&'a str>,
     pub call_info: Option<&'a str>,
+    pub masked: &'a [(String, String)],                     // target sites a strand test emptied: (site, test)
 }
 
 /// The data tables the block reads.
@@ -753,7 +1069,25 @@ impl Settings {
 
 pub fn no_list(reasons: Vec<String>) -> serde_json::Value;
 pub fn block(facts: &CallFacts, tables: &Tables, settings: &Settings) -> serde_json::Value;
+
+/// The target sites where a strand test of today's caller set the alt count to 0, with the test's name (the
+/// names `candidate_ranking` uses). `alt_original` is the count before any strand test, `alt_after_sba` after
+/// `--strand-bias-all`, `alt_final` after the noisy-site test of `call_cn_var`. The three lists cover the
+/// target sites only; they are the first entries of `var_list`.
+pub fn masked_sites(var_list: &[String], alt_original: &[usize], alt_after_sba: &[usize], alt_final: &[usize]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for (i, name) in var_list.iter().enumerate().take(alt_original.len()) {
+        if alt_original[i] > 0 && alt_after_sba[i] == 0 {
+            out.push((name.clone(), "strand_bias_all".to_string()));
+        } else if alt_after_sba[i] > 0 && alt_final[i] == 0 {
+            out.push((name.clone(), "noisy_var_strand_filter".to_string()));
+        }
+    }
+    out
+}
 ```
+
+  `masked_sites` is given in full: copy it as it is.
 
   After this task `block` returns, for a call in scope, the keys `Status, Note, Shape, Cut_off, Model,
   Pairs_tested, Pairs_fit, Fits, Sites_judged, Sites_no_reads, No_counts`; and `no_list` returns
@@ -806,6 +1140,35 @@ with
 
 ```rust
         r#""candidate_ranking":false,"evidence_table":false,"zone_filter":false,"diplotype_list":false}"#,
+```
+
+`cyrius-rs/src/types.rs`, in `D6Call`, after the `candidate_ranking` field (line 401):
+
+```rust
+    /// Target sites where a strand test emptied the alt count, as (site, test). Only with --diplotype-list.
+    pub strand_masked: Option<Vec<(String, String)>>,
+```
+
+`D6Call` is written out in full in four places. Each gets the new field:
+
+- `cyrius-rs/src/types.rs`, in `D6Call::no_call` (line 449): after the line `candidate_ranking: None,` add
+  the line `            strand_masked: None,`.
+- `cyrius-rs/src/main.rs`, two places (lines 842 and 1073): replace
+  `kmer_validation: None, resolver_posterior: None, candidate_ranking: None,` with
+  `kmer_validation: None, resolver_posterior: None, candidate_ranking: None, strand_masked: None,`.
+- `cyrius-rs/src/main.rs`, the last `D6Call { ... }` of `d6_star_caller` (line 1531): after the line
+  `        candidate_ranking,` add the line `        strand_masked,`.
+
+`cyrius-rs/src/main.rs`, in `d6_star_caller`, directly before the line
+`let no_call_reason = final_star_allele_call.is_none().then(|| NoCallReason::NoStarAlleleCall {` (line 1498):
+
+```rust
+    // Feature: diplotype_list. The target sites a strand test emptied, for the `Masked` marks of the block.
+    // Output only: nothing below reads it.
+    let strand_masked = features.diplotype_list.then(|| {
+        cyrius_rs::caller::diplotype_list::masked_sites(&params.var_list, &var_alt_original, &var_alt_after_sba, &var_alt)
+    });
+
 ```
 
 `README.md`, after the `--evidence-table` row of the flag table (line 281), add one row:
@@ -908,7 +1271,7 @@ fn the_diplotype_list_of_a_sample_without_a_call_is_no_list() {
 
 const DIPLOTYPE_LIST: &str = r#"{
  "Status": "several_fit",
- "Note": "exploratory; reads lost in mapping are not in the model; this is not a PASS; a fit is not the chance that a diplotype is right; the order of the list means nothing",
+ "Note": "exploratory; reads lost in mapping are not in the model; the caller's counts at the three read-pair sites are taken as they are; this is not a PASS; a fit is not the chance that a diplotype is right; the order of the list means nothing",
  "Shape": "two_copies",
  "Cut_off": 6.289308176100629e-05,
  "Model": {"Misread": 0.0004, "Spread": 0.023, "Mixed_in_max": 0.03},
@@ -1016,6 +1379,7 @@ mod tests {
             uncallable: None,
             resolved_by: None,
             call_info: None,
+            masked: &[],
         }
     }
 
@@ -1212,6 +1576,7 @@ mod tests {
             uncallable: None,
             resolved_by: None,
             call_info: None,
+            masked: &[],
         };
         assert_eq!(
             names(&run(&table, &empty)["Reason"]),
@@ -1239,6 +1604,20 @@ mod tests {
         let f = facts("*1/*32", &tokens, &raw);
         assert_eq!(run(&table, &f).to_string(), run(&table, &f).to_string());
     }
+
+    /// The mark of a masked site comes from the caller's three lists of alt counts (choice O4).
+    #[test]
+    fn masked_sites_names_the_strand_test() {
+        let sites: Vec<String> = ["a", "b", "c", "d", "homology"].iter().map(|s| s.to_string()).collect();
+        // a: emptied by --strand-bias-all. b: emptied by the noisy-site test. c: never had an alt read.
+        // d: keeps its alt reads. The fifth name is a homology site: the three lists have no entry for it.
+        let got = masked_sites(&sites, &[9, 7, 0, 5], &[0, 7, 0, 5], &[0, 0, 0, 5]);
+        assert_eq!(
+            got,
+            [("a".to_string(), "strand_bias_all".to_string()), ("b".to_string(), "noisy_var_strand_filter".to_string())]
+        );
+        assert!(masked_sites(&sites, &[], &[], &[]).is_empty());
+    }
 }
 ```
 
@@ -1247,8 +1626,9 @@ Every expected value above was run with the second program on the same made-up c
 - [ ] **Step 3: Run the tests and see them fail**
 
 Run: `cd /home/parlar_ai/dev/cyrius-rs-candidate-set/cyrius-rs && env -u CARGO_TARGET_DIR -u RUSTFLAGS -u RUSTC_WRAPPER cargo test --no-fail-fast 2>&1 | grep -E "^test result|panicked|FAILED" | head -40`
-Expected: the eight tests of `diplotype_list` fail with `not yet implemented`; the two new whole-output
-tests and test 4 fail (no `Diplotype_list` key). Every other test passes: lib 310 + 17 (`rule_out`) pass,
+Expected: eight of the nine tests of `diplotype_list` fail with `not yet implemented`
+(`masked_sites_names_the_strand_test` passes: its function is given in full); the two new whole-output
+tests and test 4 fail (no `Diplotype_list` key). Every other test passes: lib 310 + 17 (`rule_out`) + 1 pass,
 main 38 pass (37 + the new flag test), `output_provenance` 14 pass, `whole_output` tests 1 to 3 pass.
 
 - [ ] **Step 4: Write the walk and the crude block**
@@ -1272,7 +1652,7 @@ use crate::types::HaplotypeFunctionality;
 1. `no_list(reasons)` returns `{"Status": "no_list", "Note": NOTE, "Reason": reasons}`.
 2. `block`: when `settings.use_scope`, take `rule_out::scope(&facts.view, facts.variants_called)`; add
    `no_counts` when `facts.raw_count` is `None`. If the list is not empty, return `no_list` of it. With the
-   scope switch off, a missing `raw_count` still returns `no_list(["no_counts"])`.
+   scope switch off, a missing `raw_count` still returns `no_list(["no_counts"])`, as in the second program.
 3. Build the sites from `rule_out::panel(crate::data::TARGET_VARIANT, crate::data::TARGET_VARIANT_HOMO)`:
    for each entry read its count with `rule_out::parse_count`; a missing or unreadable entry returns
    `no_list(["counts_unreadable: <name>"])`. Keep the raw string. Work out the three fits with
@@ -1316,6 +1696,7 @@ fn diplotype_list_json(
             uncallable: call.uncallable_target_sites.as_deref(),
             resolved_by: call.resolved_by,
             call_info: call.call_info.as_deref(),
+            masked: call.strand_masked.as_deref().unwrap_or(&[]),
         };
         list::block(&facts, &list::Tables { dstar, functionality }, &list::Settings::AGREED)
     })
@@ -1390,7 +1771,7 @@ guard. The test harness keeps that message back while the test passes; if it doe
 
 Run: `cd /home/parlar_ai/dev/cyrius-rs-candidate-set/cyrius-rs && env -u CARGO_TARGET_DIR -u RUSTFLAGS -u RUSTC_WRAPPER cargo test --no-fail-fast 2>&1 | grep -E "^test result|panicked|FAILED"`
 Expected: seven `test result: ok` lines and no other line (the seventh is the doc-tests line, `0 passed`,
-`1 ignored`). Counts: lib 335 (310 + 17 + 8), main 40 (37 + 3),
+`1 ignored`). Counts: lib 336 (310 + 17 + 9), main 40 (37 + 3),
 `output_provenance` 14, `rayon_global_pool` 1, `thread_budget` 1, `whole_output` 6.
 
 Run the clippy check: `env -u CARGO_TARGET_DIR -u RUSTFLAGS -u RUSTC_WRAPPER cargo clippy --all-targets --locked 2>&1 | grep -E "^ *--> " | grep -cE "diplotype_list|rule_out|whole_output|src/main\.rs"`
@@ -1502,7 +1883,7 @@ In `cyrius-rs/tests/whole_output.rs`, replace the whole `DIPLOTYPE_LIST` text wi
 ```rust
 const DIPLOTYPE_LIST: &str = r#"{
  "Status": "one_fits",
- "Note": "exploratory; reads lost in mapping are not in the model; this is not a PASS; a fit is not the chance that a diplotype is right; the order of the list means nothing",
+ "Note": "exploratory; reads lost in mapping are not in the model; the caller's counts at the three read-pair sites are taken as they are; this is not a PASS; a fit is not the chance that a diplotype is right; the order of the list means nothing",
  "Shape": "two_copies",
  "Cut_off": 6.289308176100629e-05,
  "Model": {"Misread": 0.0004, "Spread": 0.023, "Mixed_in_max": 0.03},
@@ -1538,7 +1919,7 @@ one pair that fits the panel. `Caller_sites` is, per site in `CALLER_SITES` orde
 - [ ] **Step 4: Run everything**
 
 Run the two commands of Task 3 Step 6.
-Expected: all pass; lib 339 (335 + 4); the clippy check prints `0`.
+Expected: all pass; lib 340 (336 + 4); the clippy check prints `0`.
 
 - [ ] **Step 5: Commit**
 
@@ -1554,14 +1935,16 @@ Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>"
 ### Task 5: Each diplotype described and compared with today's call
 
 **Files:**
-- Modify: `cyrius-rs/src/caller/diplotype_list.rs`, `cyrius-rs/tests/whole_output.rs` (`DIPLOTYPE_LIST`)
+- Modify: `cyrius-rs/src/caller/diplotype_list.rs`, `cyrius-rs/tests/whole_output.rs` (`DIPLOTYPE_LIST`; a
+  new `Kind` of made-up BAM at lines 198-205 and 364; one new test)
 
 **Interfaces:**
 - Consumes: the walk's result of Tasks 3 and 4; `facts.view.genotype`, `facts.variants_called`,
-  `facts.uncallable`; `DESCRIBED_MAX`.
+  `facts.uncallable`, `facts.masked`; `DESCRIBED_MAX`.
 - Produces: the block gains, between `Fits` and `Caller_sites`: `Call_on_list`, `Call`, `Described`,
-  `Not_described`. A site record has the keys `Site, Raw, Alt, Ref, Of, Fit, Called`, then `Copies`, then
-  (only in `Differs_from_call`) `Copies_call`. In this task a `Described` entry has the keys
+  `Not_described`; and `Sites_masked` after `Sites_no_reads`. A site record has the keys
+  `Site, Raw, Alt, Ref, Of, Fit, Called, Masked`, then `Copies`, then (only in `Differs_from_call`)
+  `Copies_call`. In this task a `Described` entry has the keys
   `Diplotype, Is_call, Weakest_site, Differs_from_call`.
 
 - [ ] **Step 1: Write the failing tests**
@@ -1594,16 +1977,18 @@ Add to the test module of `diplotype_list.rs`:
         assert_eq!(call["Diplotype"], "*4/*65");
         assert_eq!(call["Is_call"], serde_json::json!(true));
         let w = &other["Weakest_site"];
-        assert_eq!(site_keys(w), ["Site", "Raw", "Alt", "Ref", "Of", "Fit", "Called", "Copies"]);
+        assert_eq!(site_keys(w), ["Site", "Raw", "Alt", "Ref", "Of", "Fit", "Called", "Masked", "Copies"]);
+        assert_eq!(w["Masked"], serde_json::Value::Null);
+        assert_eq!(b["Sites_masked"], serde_json::json!([]));
         assert_eq!(w["Site"], S100);
         assert_eq!(w["Raw"], "22,4");
         assert_eq!((w["Alt"].as_u64(), w["Ref"].as_u64(), w["Of"].as_u64(), w["Copies"].as_u64()), (Some(22), Some(4), Some(2), Some(1)));
         assert_eq!(w["Called"], 0);
-        assert!(close(&w["Fit"][1], 0.007938417663664321));
+        assert!(close(&w["Fit"][1], 0.007938417663665017));
         assert!(close(&call["Weakest_site"]["Fit"][2], 0.059974315540111046));
         let diff = other["Differs_from_call"].as_array().unwrap();
         assert_eq!(diff.len(), 1);
-        assert_eq!(site_keys(&diff[0]), ["Site", "Raw", "Alt", "Ref", "Of", "Fit", "Called", "Copies", "Copies_call"]);
+        assert_eq!(site_keys(&diff[0]), ["Site", "Raw", "Alt", "Ref", "Of", "Fit", "Called", "Masked", "Copies", "Copies_call"]);
         assert_eq!(diff[0]["Site"], S100);
         assert_eq!(diff[0]["Copies"], serde_json::json!([1]));
         assert_eq!(diff[0]["Copies_call"], serde_json::json!([2]));
@@ -1803,6 +2188,202 @@ Add to the test module of `diplotype_list.rs`:
         assert_eq!(diff.len(), 1);
         assert_eq!(diff[0]["Site"], "g.42129910C>G");
     }
+
+    /// Fits that are equal on paper come out with different last digits (mirror counts at two sites). The
+    /// earlier site in the file is the weakest site, whichever of the two comes out smaller (choice O15).
+    /// Measured with the real `rule_out::tail`: `14,26` comes out smaller than `26,14`, so a plain minimum
+    /// fails the first arrangement. In the second program it is the other way round.
+    #[test]
+    fn near_ties_go_to_the_earlier_site() {
+        let table = full_table();
+        let (exact_counts, tokens) = exact(&table, "*2", "*4", 40);
+        // g.42127941G>A stands before g.42130692G>A in the site file. `*2/*4` carries each on one copy.
+        for (first, second) in [("26,14", "14,26"), ("14,26", "26,14")] {
+            let mut raw = exact_counts.clone();
+            raw.insert(S2851.to_string(), first.to_string());
+            raw.insert(S100.to_string(), second.to_string());
+            let b = run(&table, &facts("*2/*4", &tokens, &raw));
+            let described = b["Described"].as_array().unwrap();
+            let call = described.iter().find(|d| d["Is_call"] == serde_json::json!(true)).expect("the call is described");
+            let w = &call["Weakest_site"];
+            assert_eq!((&w["Site"], &w["Raw"], &w["Copies"]), (&serde_json::json!(S2851), &serde_json::json!(first), &serde_json::json!(1)));
+            assert!(close(&w["Fit"][1], 0.2647350357148512));
+        }
+    }
+
+    /// A site the caller's strand test emptied says so, and is judged on its raw count all the same (choice O4).
+    #[test]
+    fn a_masked_site_says_so() {
+        let table = full_table();
+        let (mut raw, tokens) = exact(&table, "*2", "*4", 40);
+        raw.insert(SITE.to_string(), "40,0".to_string());
+        let masked = vec![(SITE.to_string(), "strand_bias_all".to_string())];
+        let mut f = facts("*2/*4", &tokens, &raw);
+        f.masked = &masked;
+        let b = run(&table, &f);
+        assert_eq!(b["Status"], "none_fits");
+        let fail = &b["Call"][0]["Fails_at"][0];
+        assert_eq!(site_keys(fail), ["Site", "Raw", "Alt", "Ref", "Of", "Fit", "Called", "Masked", "Copies"]);
+        assert_eq!((&fail["Site"], &fail["Masked"]), (&serde_json::json!(SITE), &serde_json::json!("strand_bias_all")));
+        assert_eq!(b["Sites_masked"], serde_json::json!([{"Site": SITE, "By": "strand_bias_all"}]));
+        // Without the mark the same counts give the same status: the mark changes no fit.
+        let plain = run(&table, &facts("*2/*4", &tokens, &raw));
+        assert_eq!(plain["Status"], "none_fits");
+        assert_eq!(plain["Call"][0]["Fails_at"][0]["Masked"], serde_json::Value::Null);
+        assert_eq!(plain["Sites_masked"], serde_json::json!([]));
+    }
+
+    /// A made-up table of three rows. `*1.002` folds into `*1`, so `*1`+`*2` and `*1.002`+`*2` are two table
+    /// pairs of the diplotype `*1/*2`, walked in that order.
+    fn three_rows(star1: &[&str], star1_002: &[&str], star2: &[&str]) -> HashMap<String, String> {
+        let join = |v: &[&str]| if v.is_empty() { "NA".to_string() } else { v.join("_") };
+        [("*1", join(star1)), ("*1.002", join(star1_002)), ("*2", join(star2))]
+            .into_iter()
+            .map(|(a, k)| (a.to_string(), k))
+            .collect()
+    }
+
+    /// Which table pair of a diplotype is shown: the one with the highest worst fit, and of tied ones the
+    /// first in walk order (choice O15). `S2851` stands before `S100` in the site file.
+    #[test]
+    fn the_best_pair_of_a_diplotype_and_its_ties() {
+        let none: Vec<String> = Vec::new();
+        // In `t1` the first pair of `*1/*2` (`*1`+`*2`) has its worst site at S100 and the second
+        // (`*1.002`+`*2`) at S2851. In `t2` it is the other way round.
+        let t1 = three_rows(&[], &[S2851, S100], &[S100]);
+        let t2 = three_rows(&[S2851, S100], &[], &[S100]);
+        let weakest = |table: &HashMap<String, String>, c1: &str, c2: &str| -> serde_json::Value {
+            let raw = flat(30, &[(S2851, c1), (S100, c2)]);
+            let b = run(table, &facts("*1/*2", &none, &raw));
+            assert_eq!(names(&b["Fits"]), ["*1/*1", "*1/*2", "*2/*2"]);
+            assert_eq!((b["Pairs_tested"].as_u64(), b["Pairs_fit"].as_u64()), (Some(6), Some(4)));
+            let described = b["Described"].as_array().unwrap();
+            let call = described.iter().find(|d| d["Is_call"] == serde_json::json!(true)).expect("the call is described");
+            call["Weakest_site"].clone()
+        };
+        // Mirror counts: the two pairs' worst fits are equal on paper. The first pair in walk order is shown,
+        // whichever of the two comes out larger in the last digits. (With the real `rule_out::tail`, `5,25`
+        // comes out smaller than `25,5`; in the second program it is the other way round. So a plain maximum
+        // fails one of the two tables in each program.)
+        let w = weakest(&t1, "5,25", "25,5");
+        assert_eq!((&w["Site"], &w["Raw"], &w["Copies"]), (&serde_json::json!(S100), &serde_json::json!("25,5"), &serde_json::json!(1)));
+        assert!(close(&w["Fit"][1], 0.007451843067882385));
+        let w = weakest(&t2, "5,25", "25,5");
+        assert_eq!((&w["Site"], &w["Raw"], &w["Copies"]), (&serde_json::json!(S2851), &serde_json::json!("5,25"), &serde_json::json!(1)));
+        // Not tied: the pair with the higher worst fit is shown, here the second in walk order.
+        let w = weakest(&t1, "4,26", "27,3");
+        assert_eq!((&w["Site"], &w["Raw"], &w["Copies"]), (&serde_json::json!(S2851), &serde_json::json!("4,26"), &serde_json::json!(1)));
+        assert!(close(&w["Fit"][1], 0.002505207850369804));
+    }
+
+    /// Which table pair of a call that is not on the list is shown in `Fails_at`: of the pairs that pass the
+    /// read-pair step (of all pairs, when none does), the one with the highest worst fit; of tied ones the
+    /// first in walk order.
+    #[test]
+    fn the_failing_pair_of_the_call_and_its_ties() {
+        const CS: &str = "g.42126938C>T";
+        let none: Vec<String> = Vec::new();
+        let fails_of = |table: &HashMap<String, String>, c1: &str, c2: &str| -> (Vec<(String, u64, u64, u64)>, serde_json::Value) {
+            let raw = flat(40, &[(S2851, c1), (S100, c2)]);
+            let b = run(table, &facts("*1/*2", &none, &raw));
+            assert_eq!(names(&b["Fits"]), ["*2/*2"]);
+            assert_eq!(b["Call_on_list"], serde_json::json!(false));
+            (fails(&b["Call"][0]), b["Call"][0]["Fails_at_caller_sites"].clone())
+        };
+        let t1 = three_rows(&[], &[S2851, S100], &[S100]);
+        let t2 = three_rows(&[S2851, S100], &[], &[S100]);
+        let empty = serde_json::json!([]);
+        // Mirror counts, both pairs fail: tied, so the first pair in walk order is shown.
+        assert_eq!(fails_of(&t1, "2,40", "40,2"), (vec![(S100.to_string(), 40, 2, 1)], empty.clone()));
+        assert_eq!(fails_of(&t2, "2,40", "40,2"), (vec![(S2851.to_string(), 2, 40, 1)], empty.clone()));
+        // Not tied: the pair that comes closest (the higher worst fit) is shown, here the second in walk order.
+        assert_eq!(fails_of(&t1, "3,37", "39,1"), (vec![(S2851.to_string(), 3, 37, 1)], empty.clone()));
+        // A pair that passes the read-pair step goes before one that does not, also when its fit is lower.
+        let only_first_passes = three_rows(&[], &[S2851, S100, CS], &[S100]);
+        assert_eq!(fails_of(&only_first_passes, "3,37", "39,1"), (vec![(S100.to_string(), 39, 1, 1)], empty.clone()));
+        // When no pair passes that step, all are looked at, and the block shows both kinds of failure.
+        let none_passes = three_rows(&[CS], &[S2851, S100, CS], &[S100]);
+        assert_eq!(
+            fails_of(&none_passes, "3,37", "39,1"),
+            (vec![(S2851.to_string(), 3, 37, 1)], serde_json::json!([{"Site": CS, "Raw": null, "Copies": 1, "Called": 0}]))
+        );
+    }
+```
+
+In `cyrius-rs/tests/whole_output.rs`, four additions for a second made-up BAM: the reads of `Kind::Good`,
+with the alt base of one noisy target site in one read. One read is one strand, so the caller's strand test
+at the noisy sites empties the alt count there. (Run on 2026-12-11 in a throwaway build with a stand-in
+block: the raw count, the call and the mark below are measured. `Status`, `Fits` and the weakest site are
+what the second program gives for that record: PREDICTED for the Rust block.)
+
+In `enum Kind`, after the `NoChr22` variant:
+
+```rust
+    /// One read carries the alt base of the noisy target site `g.42127473C>T`. One read is one strand, so
+    /// the caller's strand test at the noisy sites empties the alt count there.
+    OneAltReadAtANoisySite,
+```
+
+and directly after the closing brace of `enum Kind`:
+
+```rust
+
+const NOISY_SITE: &str = "g.42127473C>T";
+const NOISY_SITE_POS: usize = 42_127_473; // 1-based
+```
+
+In `make_bam`, directly after the line `reads.sort_by_key(|r| (r.0, r.1));`:
+
+```rust
+    if kind == Kind::OneAltReadAtANoisySite {
+        let row = rows("CYP2D6_target_variant_38.txt").into_iter().find(|r| r[6] == NOISY_SITE).expect("the row of the noisy site");
+        assert_eq!((pos(&row, 1), row[2].len(), row[4].len()), (NOISY_SITE_POS, 1, 1), "the row of the noisy site");
+        let tid = tid_of("chr22").expect("chr22 is in this input");
+        let at = NOISY_SITE_POS - 1; // 0-based
+        // The 26th read over the site: the site sits near the middle of it.
+        let read = reads.iter_mut().filter(|r| r.0 == tid && r.1 <= at && at < r.1 + READ_LEN).nth(25).expect("a read over the site");
+        assert!(read.2[at - read.1].eq_ignore_ascii_case(&row[4].as_bytes()[0]), "the read carries the ref base at the site");
+        read.2[at - read.1] = row[2].as_bytes()[0].to_ascii_uppercase();
+    }
+```
+
+At the end of the file, before `const DIPLOTYPE_LIST`:
+
+```rust
+/// A site that the caller's strand test emptied is marked: the whole path from the call to the block.
+/// Without the mark a reader sees one alt read in `Raw` and a `Called` of 0, and cannot tell why.
+#[test]
+fn a_site_the_strand_test_emptied_is_marked_in_the_diplotype_list() {
+    let dir = std::env::temp_dir().join(format!("cyrius_whole_output_list_masked_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("make the work folder");
+    let _work = WorkFolder(dir.clone());
+    let bam = make_bam(&dir, Kind::OneAltReadAtANoisySite);
+    let plain = run_binary(&bam, &dir.join("out_plain"), &[]);
+    let run = run_binary(&bam, &dir.join("out_list"), &["--diplotype-list"]);
+    assert!(plain.success && run.success, "exit status; the caller's log ends:\n{}", run.log_tail);
+    assert_eq!(run.tsv, plain.tsv, "the TSV");
+    let mut with = record(&run);
+    let without = record(&plain);
+    // The caller saw the one alt read, and its strand test emptied the count: the call is `*1/*1` all the same.
+    assert_eq!(with["Variant_raw_count"][NOISY_SITE], "1(0:1),49");
+    assert_eq!((&with["Genotype"], &with["Filter"]), (&serde_json::json!("*1/*1"), &serde_json::json!("PASS")));
+    let block = with.as_object_mut().unwrap().remove("Diplotype_list").expect("the key is in the record");
+    assert_eq!(block["Sites_masked"], serde_json::json!([{"Site": NOISY_SITE, "By": "noisy_var_strand_filter"}]));
+    assert_eq!(block["Status"], "one_fits");
+    assert_eq!(block["Fits"], serde_json::json!(["*1/*1"]));
+    // One alt read of 50 still fits "no copy", and it is the lowest fit of `*1/*1`: the masked site is the
+    // call's weakest site, and its record carries the raw count and the mark.
+    let w = &block["Described"][0]["Weakest_site"];
+    assert_eq!(
+        (&w["Site"], &w["Raw"], &w["Copies"], &w["Called"], &w["Masked"]),
+        (&serde_json::json!(NOISY_SITE), &serde_json::json!("1(0:1),49"), &serde_json::json!(0), &serde_json::json!(0), &serde_json::json!("noisy_var_strand_filter"))
+    );
+    // Rule 8 on this sample too: nothing else in the record changes.
+    assert_eq!(with["Flags"]["diplotype_list"], serde_json::json!(true));
+    with["Flags"]["diplotype_list"] = serde_json::json!(false);
+    assert_eq!(with, without, "the record apart from Flags.diplotype_list and the block");
+}
 ```
 
 In `cyrius-rs/tests/whole_output.rs`, in `DIPLOTYPE_LIST`, between the `"Fits"` line and the
@@ -1814,16 +2395,24 @@ In `cyrius-rs/tests/whole_output.rs`, in `DIPLOTYPE_LIST`, between the `"Fits"` 
  "Described": [
   {"Diplotype": "*1/*1", "Is_call": true,
    "Weakest_site": {"Site": "g.42126611C>G", "Raw": "0,46", "Alt": 0, "Ref": 46, "Of": 2,
-                    "Fit": [1.0, 1.3783967671079826e-08, 4.164147891520629e-25], "Called": 0, "Copies": 0},
+                    "Fit": [1.0, 1.3783967671079826e-08, 4.164147891520629e-25], "Called": 0, "Masked": null,
+                    "Copies": 0},
    "Differs_from_call": []}
  ],
  "Not_described": 0,
 ```
 
+and after the `"Sites_no_reads"` line add:
+
+```
+ "Sites_masked": [],
+```
+
 - [ ] **Step 2: Run and see them fail**
 
 Run: `cd /home/parlar_ai/dev/cyrius-rs-candidate-set/cyrius-rs && env -u CARGO_TARGET_DIR -u RUSTFLAGS -u RUSTC_WRAPPER cargo test --no-fail-fast 2>&1 | grep -E "^test result|panicked|FAILED"`
-Expected: the nine new unit tests and the pinned whole-output test fail. Nothing else fails.
+Expected: the thirteen new unit tests, the pinned whole-output test and the new whole-output test fail
+(the new one at `Sites_masked`: the key is not there yet). Nothing else fails.
 
 - [ ] **Step 3: Build the descriptions**
 
@@ -1845,11 +2434,24 @@ leaving out `Same_variants`, `Separation` and `In_words` (Task 6):
    a site record with `Copies` and `Copies_call` as lists.
 6. `Called` in a site record: `null` when the site's name is in `facts.uncallable`, else the count of the
    name in `facts.variants_called`.
+7. `Masked` in a site record: the test's name when the site is in `facts.masked`, else `null`.
+   `Sites_masked`: the panel sites that `facts.masked` names, in file order, each as
+   `{"Site": <name>, "By": <test>}`. The block does not ask whether such a site is a target site or a noisy
+   one, and neither does the second program: `masked_sites` can only name target sites, and I13 is what
+   rejects anything else.
+8. Ties (choice O15). The worst site of a pair, the best pair of a key and the call's failing pair are
+   picked by the rules of "The block, field by field", never by a plain minimum or maximum over the fits.
+   Write the helper `fn tied(x: f64, y: f64) -> bool { (x - y).abs() <= 1e-9 * y.abs() }`, with `y` the
+   smallest or the highest value, and use it in all three places. A pair's worst fit is the fit at its worst
+   site, and that number is the one compared with the cut-off and with other pairs. If Task 3 or 4 took a
+   plain minimum for the worst site, change it now: `near_ties_go_to_the_earlier_site` fails otherwise.
+   `the_best_pair_of_a_diplotype_and_its_ties` and `the_failing_pair_of_the_call_and_its_ties` pin the other
+   two places. The failing pair is looked for among the pairs that pass the read-pair step first.
 
 - [ ] **Step 4: Run everything**
 
 Run the two commands of Task 3 Step 6.
-Expected: all pass; lib 348 (339 + 9); the clippy check prints `0`.
+Expected: all pass; lib 353 (340 + 13); `whole_output` 7; the clippy check prints `0`.
 
 - [ ] **Step 5: Commit**
 
@@ -1890,8 +2492,9 @@ Add to the test module of `diplotype_list.rs`:
         assert_eq!(b["Fit_before_caller_sites"], 51);
         assert_eq!(
             b["Same_variants"],
-            serde_json::json!([{"Diplotypes": ["*1/*32", "*27/*41", "*119/*162"], "Printed_by_caller": ["*1/*32"], "Chosen_by": "not_recorded"}])
+            serde_json::json!([{"Diplotypes": ["*1/*32", "*27/*41", "*119/*162"], "Printed_by_caller": ["*1/*32"]}])
         );
+        assert_eq!(b["Call_narrowed_by"], "none_recorded");
         assert_eq!(b["Described"][1]["Diplotype"], "*27/*41");
         assert_eq!(b["Described"][1]["Differs_from_call"], serde_json::json!([]));
         assert_eq!(b["Described"][1]["Separation"], "same_variants");
@@ -1907,16 +2510,39 @@ Add to the test module of `diplotype_list.rs`:
             let mut f = facts("*1/*32", &tokens, &raw);
             f.resolved_by = resolved_by;
             f.call_info = call_info;
-            assert_eq!(run(&table, &f)["Same_variants"][0]["Chosen_by"], want);
+            let b = run(&table, &f);
+            // The step is named for the call as a whole. No group claims it (choice O2).
+            assert_eq!(b["Call_narrowed_by"], want);
+            assert_eq!(site_keys(&b["Same_variants"][0]), ["Diplotypes", "Printed_by_caller"]);
         }
-        // The caller printed two of the three: no step is recorded as having chosen.
+        // The caller printed two of the three.
         let both = run(&table, &facts("*1/*32;*27/*41", &tokens, &raw));
         assert_eq!(both["Same_variants"][0]["Printed_by_caller"], serde_json::json!(["*1/*32", "*27/*41"]));
-        assert_eq!(both["Same_variants"][0]["Chosen_by"], "not_recorded");
-        // The caller printed none of them: nothing was chosen inside the group.
+        // The caller printed none of them.
         let other = run(&table, &facts("*2/*4", &tokens, &raw));
         assert_eq!(other["Same_variants"][0]["Printed_by_caller"], serde_json::json!([]));
-        assert_eq!(other["Same_variants"][0]["Chosen_by"], serde_json::Value::Null);
+        assert_eq!(other["Call_narrowed_by"], "none_recorded");
+    }
+
+    /// One option of the call is on the list and one is not. The comparison uses the one that is on it, so a
+    /// diplotype with the same variants as that option still says `same_variants` (choice O9).
+    #[test]
+    fn one_option_on_the_list_is_enough_for_separation() {
+        let table = full_table();
+        let (raw, tokens) = exact(&table, "*1", "*32", 40);
+        let b = run(&table, &facts("*1/*32;*2/*4", &tokens, &raw));
+        assert_eq!(b["Call_on_list"], serde_json::json!(false));
+        assert_eq!((&b["Call"][0]["On_list"], &b["Call"][1]["On_list"]), (&serde_json::json!(true), &serde_json::json!(false)));
+        assert_eq!(b["Described"][0]["Diplotype"], "*1/*32");
+        assert_eq!(b["Described"][0]["Is_call"], serde_json::json!(true));
+        assert!(b["Described"][0].get("Separation").is_none(), "the call option itself has no Separation");
+        assert_eq!(b["Described"][1]["Diplotype"], "*27/*41");
+        assert_eq!(b["Described"][1]["Differs_from_call"], serde_json::json!([]));
+        assert_eq!(b["Described"][1]["Separation"], "same_variants");
+        assert_eq!(
+            b["Same_variants"],
+            serde_json::json!([{"Diplotypes": ["*1/*32", "*27/*41", "*119/*162"], "Printed_by_caller": ["*1/*32"]}])
+        );
     }
 
     /// The phenotype shown is the caller's own, from the same functions the record's phenotype comes from.
@@ -1946,10 +2572,26 @@ Add to the test module of `diplotype_list.rs`:
     #[test]
     fn the_sentence_in_words() {
         let none: Vec<String> = Vec::new();
+        // The read-pair sentence, with the number that fitted before that step (choice O1).
+        let before = |m: u32| format!(" Before the caller's own counts at the three read-pair sites were applied, {m} fit.");
         let raw = flat(28, &[(S100, "22,4"), (S1847, "14,13"), (S2851, "13,15"), (S4181, "28,0")]);
+        let b = run(&tiny_table(), &facts("*4/*65", &none, &raw));
         assert_eq!(
-            run(&tiny_table(), &facts("*4/*65", &none, &raw))["In_words"],
+            b["In_words"],
             "2 diplotypes fit. Today's call *4/*65 is on the list. Only g.42130692G>A separates *2/*4 from it: 22 alt / 4 ref."
+        );
+        assert!(b["Described"][0].get("Separation").is_none(), "reads separate the two: no Separation");
+        // The same two fit when the site has no read at all. Then nothing separates them, and both the
+        // sentence and the entry say so.
+        let raw = flat(28, &[(S100, "0,0"), (S1847, "14,13"), (S2851, "13,15"), (S4181, "28,0")]);
+        let b = run(&tiny_table(), &facts("*4/*65", &none, &raw));
+        assert_eq!(names(&b["Fits"]), ["*2/*4", "*4/*65"]);
+        assert_eq!(b["Described"][0]["Differs_from_call"][0]["Site"], S100);
+        assert_eq!(b["Described"][0]["Separation"], "no_reads_where_they_differ");
+        assert!(b["Described"][1].get("Separation").is_none(), "the call itself has no Separation");
+        assert_eq!(
+            b["In_words"],
+            "2 diplotypes fit. Today's call *4/*65 is on the list. *2/*4 differs from it only at g.42130692G>A, which has no reads."
         );
         let raw = flat(30, &[(S100, "0,30"), (S1847, "15,15"), (S2851, "0,30"), (S4181, "0,30")]);
         assert_eq!(
@@ -1958,17 +2600,53 @@ Add to the test module of `diplotype_list.rs`:
         );
         let table = full_table();
         let (raw, tokens) = exact(&table, "*2", "*4", 40);
-        assert_eq!(run(&table, &facts("*2/*4", &tokens, &raw))["In_words"], "8 diplotypes fit. Today's call *2/*4 is on the list.");
+        assert_eq!(
+            run(&table, &facts("*2/*4", &tokens, &raw))["In_words"],
+            format!("8 diplotypes fit.{} Today's call *2/*4 is on the list.", before(9))
+        );
         assert_eq!(
             run(&table, &facts("*2/*4;*1/*1", &tokens, &raw))["In_words"],
-            "Today's call *2/*4;*1/*1 is only partly on the list. 8 diplotypes fit."
+            format!("Today's call *2/*4;*1/*1 is only partly on the list. 8 diplotypes fit.{}", before(9))
         );
         let (raw, tokens) = exact(&table, "*1", "*32", 40);
-        assert_eq!(run(&table, &facts("*2/*4", &tokens, &raw))["In_words"], "Today's call *2/*4 is not on the list. 14 diplotypes fit.");
+        assert_eq!(
+            run(&table, &facts("*2/*4", &tokens, &raw))["In_words"],
+            format!("Today's call *2/*4 is not on the list. 14 diplotypes fit.{}", before(51))
+        );
         assert_eq!(
             run(&table, &facts("*1/*32;*27/*41", &tokens, &raw))["In_words"],
-            "14 diplotypes fit. Today's call *1/*32;*27/*41 is on the list."
+            format!("14 diplotypes fit.{} Today's call *1/*32;*27/*41 is on the list.", before(51))
         );
+        assert_eq!(
+            run(&table, &facts("*1/*32;*2/*4", &tokens, &raw))["In_words"],
+            format!("Today's call *1/*32;*2/*4 is only partly on the list. 14 diplotypes fit.{}", before(51))
+        );
+        // One is left, and it rests on the caller's count at a read-pair site: the sentence says so.
+        let (raw, tokens) = exact(&table, "*27", "*27", 40);
+        assert_eq!(
+            run(&table, &facts("*27/*27", &tokens, &raw))["In_words"],
+            format!("One diplotype fits: *27/*27.{} Today's call *27/*27 is on the list.", before(95))
+        );
+        // The caller's count at a read-pair site is one no table pair has: the step removes all 95. The
+        // sentence must not say that the reads fit none: they fit 95.
+        let (raw, tokens) = exact(&table, "*1", "*27", 40);
+        let three = [tokens.clone(), tokens.clone(), tokens.clone()].concat();
+        let b = run(&table, &facts("*1/*27", &three, &raw));
+        assert_eq!(b["Status"], "none_fits");
+        assert_eq!(b["Fit_before_caller_sites"], 95);
+        assert_eq!(
+            b["In_words"],
+            format!(
+                "Today's call *1/*27 is not on the list. No diplotype in the table fits the read counts together with the caller's own counts at the three read-pair sites.{}",
+                before(95)
+            )
+        );
+        // With the read-pair step off (controls only) there is no such sentence.
+        assert_eq!(
+            run_with(&table, &facts("*1/*1", &none, &raw), &PANEL_ONLY)["In_words"],
+            "95 diplotypes fit. Today's call *1/*1 is on the list."
+        );
+        let (raw, tokens) = exact(&table, "*1", "*32", 40);
         let mut f = facts("*1/*2x2", &tokens, &raw);
         f.view.total_cn = Some(5);
         f.view.cnv_group = Some("cn3");
@@ -1980,9 +2658,10 @@ Add to the test module of `diplotype_list.rs`:
         f.view.genotype = None;
         let off = Settings { model: Model::AGREED, use_scope: false, caller_sites: true };
         let b = run_with(&table, &f, &off);
-        assert_eq!(b["In_words"], "8 diplotypes fit.");
+        assert_eq!(b["In_words"], format!("8 diplotypes fit.{}", before(9)));
         assert_eq!(b["Call"], serde_json::json!([]));
         assert_eq!(b["Call_on_list"], serde_json::json!(false));
+        assert_eq!(b["Call_narrowed_by"], "none_recorded");
     }
 
     #[test]
@@ -1994,10 +2673,12 @@ Add to the test module of `diplotype_list.rs`:
             site_keys(&b),
             [
                 "Status", "Note", "In_words", "Shape", "Cut_off", "Model", "Pairs_tested", "Pairs_fit",
-                "Fit_before_caller_sites", "Fits", "Call_on_list", "Call", "Described", "Not_described",
-                "Phenotype_of_listed", "Same_variants", "Caller_sites", "Sites_judged", "Sites_no_reads", "No_counts",
+                "Fit_before_caller_sites", "Fits", "Call_on_list", "Call", "Call_narrowed_by", "Described",
+                "Not_described", "Phenotype_of_listed", "Same_variants", "Caller_sites", "Sites_judged",
+                "Sites_no_reads", "Sites_masked", "No_counts",
             ]
         );
+        assert_eq!(site_keys(&b["Same_variants"][0]), ["Diplotypes", "Printed_by_caller"]);
         assert_eq!(
             site_keys(&b["Described"][0]),
             ["Diplotype", "Is_call", "Activity_score", "Predicted_phenotype", "Weakest_site", "Differs_from_call"]
@@ -2015,8 +2696,8 @@ In `cyrius-rs/tests/whole_output.rs`, replace the whole `DIPLOTYPE_LIST` text wi
 ```rust
 const DIPLOTYPE_LIST: &str = r#"{
  "Status": "one_fits",
- "Note": "exploratory; reads lost in mapping are not in the model; this is not a PASS; a fit is not the chance that a diplotype is right; the order of the list means nothing",
- "In_words": "One diplotype fits: *1/*1. Today's call *1/*1 is on the list.",
+ "Note": "exploratory; reads lost in mapping are not in the model; the caller's counts at the three read-pair sites are taken as they are; this is not a PASS; a fit is not the chance that a diplotype is right; the order of the list means nothing",
+ "In_words": "One diplotype fits: *1/*1. Before the caller's own counts at the three read-pair sites were applied, 10 fit. Today's call *1/*1 is on the list.",
  "Shape": "two_copies",
  "Cut_off": 6.289308176100629e-05,
  "Model": {"Misread": 0.0004, "Spread": 0.023, "Mixed_in_max": 0.03},
@@ -2026,10 +2707,12 @@ const DIPLOTYPE_LIST: &str = r#"{
  "Fits": ["*1/*1"],
  "Call_on_list": true,
  "Call": [{"Diplotype": "*1/*1", "In_table": true, "On_list": true}],
+ "Call_narrowed_by": "none_recorded",
  "Described": [
   {"Diplotype": "*1/*1", "Is_call": true, "Activity_score": "2.0", "Predicted_phenotype": "Normal Metabolizer",
    "Weakest_site": {"Site": "g.42126611C>G", "Raw": "0,46", "Alt": 0, "Ref": 46, "Of": 2,
-                    "Fit": [1.0, 1.3783967671079826e-08, 4.164147891520629e-25], "Called": 0, "Copies": 0},
+                    "Fit": [1.0, 1.3783967671079826e-08, 4.164147891520629e-25], "Called": 0, "Masked": null,
+                    "Copies": 0},
    "Differs_from_call": []}
  ],
  "Not_described": 0,
@@ -2042,41 +2725,50 @@ const DIPLOTYPE_LIST: &str = r#"{
  },
  "Sites_judged": 159,
  "Sites_no_reads": [],
+ "Sites_masked": [],
  "No_counts": ["exon9gc"]
 }"#;
 ```
 
-(`2.0` and `Normal Metabolizer` are the values the pinned TSV of the same sample shows, line 54 of
+(The record of the simulated sample has `Resolved_by` null and `Call_info` `unique_match`, so
+`Call_narrowed_by` is `none_recorded`. `2.0` and `Normal Metabolizer` are the values the pinned TSV of the same sample shows, line 54 of
 `whole_output.rs`.)
 
 - [ ] **Step 2: Run and see them fail**
 
 Run: `cd /home/parlar_ai/dev/cyrius-rs-candidate-set/cyrius-rs && env -u CARGO_TARGET_DIR -u RUSTFLAGS -u RUSTC_WRAPPER cargo test --no-fail-fast 2>&1 | grep -E "^test result|panicked|FAILED"`
-Expected: the four new unit tests and the pinned whole-output test fail. Nothing else fails.
+Expected: the five new unit tests and the pinned whole-output test fail. Nothing else fails.
 
-- [ ] **Step 3: Add the four parts**
+- [ ] **Step 3: Add the five parts**
 
 1. **`Same_variants`.** While walking, group every fitting pair by the sorted list of all variants of both
    rows; per group keep the set of keys. Show the groups with two or more keys, each as its diplotype names
    in star-number order; order the groups by that list of names. `Printed_by_caller`: the names whose key is
-   the key of a call option. `Chosen_by`: by choice O2 and the rule in "The block, field by field" (check
-   `resolved_by` first, then `call_info`).
-2. **`Separation`.** For a described key that is not a call key, when the call is on the list and
-   `Differs_from_call` is empty: `same_variants` if its name stands in a group whose `Printed_by_caller` is
-   not empty, else `no_single_site`.
-3. **Phenotype.** Per described diplotype: `match_phenotype(Some(name), tables.functionality)[0]`, its
+   the key of a call option. A group has these two keys and no other.
+2. **`Call_narrowed_by`**, by choice O2 and the rule in "The block, field by field": check
+   `facts.resolved_by` first, then `facts.call_info`. It is worked out once for the block and does not look
+   at the groups.
+3. **`Separation`.** For a described key that is not a call key, when at least one option of the call is on
+   the list (so `Differs_from_call` is not `null`). When `Differs_from_call` is empty: `same_variants` if its
+   name stands in a group whose `Printed_by_caller` is not empty, else `no_single_site`. When it is not
+   empty and every site record in it has `Alt + Ref = 0`: `no_reads_where_they_differ`. Else no key.
+   `Call_on_list` need not be true (choice O9).
+4. **Phenotype.** Per described diplotype: `match_phenotype(Some(name), tables.functionality)[0]`, its
    `total_activity` as `Activity_score` and its `predicted_phenotype` as `Predicted_phenotype`.
    `Phenotype_of_listed`: `n/a` when fewer than two fit; else
    `clinical_equivalence(&match_phenotype(Some(&fits.join(";")), tables.functionality)).0`.
-4. **`In_words`** by the templates of "The block, field by field", for the full block and for `no_list`.
-   `<Genotype>` is `facts.view.genotype` as it is.
+5. **`In_words`** by the templates of "The block, field by field", for the full block and for `no_list`.
+   `<Genotype>` is `facts.view.genotype` as it is. Mind the read-pair sentence (it follows the count
+   sentence whenever `Fit_before_caller_sites` is larger than the number of names), the second form of the
+   count sentence for none (when `Fit_before_caller_sites` is above 0) and the two forms of the last
+   sentence (a site with a read, a site without).
 
 Put the keys in the final order.
 
 - [ ] **Step 4: Run everything, then the second program on the real binary's output**
 
 Run the two commands of Task 3 Step 6.
-Expected: all pass; lib 352 (348 + 4); main 40; `whole_output` 6; the clippy check prints `0`.
+Expected: all pass; lib 358 (353 + 5); main 40; `whole_output` 7; the clippy check prints `0`.
 
 Then let the second program check the block the binary wrote for the simulated sample:
 
@@ -2132,6 +2824,9 @@ Create `cyrius-rs/examples/diplotype_list_counts.rs`:
 //! reads `Total_CN`, `CNV_group`, `Spacer_CN`, `CNV_consensus`, `Exon9_CN`, `Genotype`, `Total_CN_raw`,
 //! `Variants_called`, `Variant_raw_count`, `Uncallable_target_sites`, `Resolved_by` and `Call_info`. With no
 //! option it calls the very `block` the caller uses, with the agreed settings.
+//!
+//! It also reads `Masked_sites`, a made-up key the caller never writes: a list of `[site, test]` pairs. It is
+//! how the controls hand a masked site to the block (the caller hands it over inside the call).
 //!
 //! The options exist only so the controls can break the rule on purpose:
 //!   --level X | --rho X | --mix X   one of the model numbers
@@ -2192,6 +2887,10 @@ fn main() {
         let counts: Option<IndexMap<String, String>> = r["Variant_raw_count"]
             .as_object()
             .map(|m| m.iter().filter_map(|(k, v)| v.as_str().map(|c| (k.clone(), c.to_string()))).collect());
+        let masked: Vec<(String, String)> = r["Masked_sites"]
+            .as_array()
+            .map(|v| v.iter().filter_map(|p| Some((p[0].as_str()?.to_string(), p[1].as_str()?.to_string()))).collect())
+            .unwrap_or_default();
         let facts = CallFacts {
             view: CallView {
                 total_cn: num("Total_CN"),
@@ -2207,6 +2906,7 @@ fn main() {
             uncallable: uncallable.as_deref(),
             resolved_by: r["Resolved_by"].as_str(),
             call_info: r["Call_info"].as_str(),
+            masked: &masked,
         };
         out.insert(sample.clone(), block(&facts, &tables, &settings));
     }
@@ -2232,7 +2932,29 @@ and change exactly this:
    The key-order check `list(p) + ["Rule_out"] != list(f)` becomes: the flagged record's key list with
    `Diplotype_list` taken out must equal the plain record's key list, and in the flagged record
    `Diplotype_list` must stand directly before `No_call`.
-4. Nothing else. It still never prints a field's value.
+4. `noflag` and `flag` get a check on the bytes (choice O16). The field-by-field check above compares parsed
+   values: it does not see a change in the order of keys inside a field, in the text of a number (`4`
+   against `4.0`) or in spacing. So, per sample, after the field-by-field check: build the two texts below
+   and compare them byte for byte. If they differ and the field-by-field check found nothing for that
+   sample, add the difference `(sample, "the JSON bytes")`. The caller writes its JSON compact
+   (`serde_json::to_string`), so the allowed differences can be taken out of the text itself:
+   - `noflag`: in the new file's text, take out `,"diplotype_list":false`. It must be there exactly once;
+     if not, the difference is `Flags`. In both texts, replace what the regular expression
+     `"Tool_commit":"[^"\\]*"` finds (exactly once in each; if not, the difference is `Tool_commit`) by
+     `"Tool_commit":""`. (The value is a commit id or a word, with no quote and no backslash in it. One that
+     has either is reported, not guessed at.) The two texts must now be the same.
+   - `flag`: in the flagged file's text, find `"Diplotype_list":` (exactly once; if not, the difference is
+     `the JSON keys or their order`). Read the JSON value that starts right after it with
+     `json.JSONDecoder().raw_decode(text, start)`. Take out everything from the `"` that opens the key to
+     the end of that value and the one comma after it. (A comma always follows: the block stands before the
+     four trust keys. If the next character is not a comma, the difference is
+     `the JSON keys or their order`.) Then replace `"diplotype_list":true` (exactly once;
+     if not, the difference is `Flags`) by `"diplotype_list":false`. The text must now be the same as the
+     plain file's text.
+   - In both modes the byte step adds a difference for a sample only when the field-by-field check found
+     none for it, whatever its name (`the JSON bytes`, `Flags`, `Tool_commit`,
+     `the JSON keys or their order`). So one fault is counted once.
+5. Nothing else. It still never prints a field's value.
 
 - [ ] **Step 3: Write the controls**
 
@@ -2241,20 +2963,25 @@ folder (`tempfile.mkdtemp`), runs the example program on them
 (`cyrius-rs/target/release/examples/diplotype_list_counts`), and prints one line per arm:
 `K<n> <arm>: <what was seen> -> ok|FAILED`. It exits 1 if any line says `FAILED`. The records are built with
 `record`, `exact` and `flat` of `test_list_model.py`; `SITE` is `g.42128071C>G`. Every block the example
-prints is also given to `check_list.compare` and `check_list.invariants`, with the second program built with
-the same changed number or switch; a block that differs from the second program is `FAILED`.
+prints is also given to `check_list.compare` and to `check_list.invariants(block, record, model)`, where
+`model` is the second program built with the same changed number (so I8 expects the changed number) and the
+block it is compared with is made with the same switch; a block that differs from the second program, or
+that fails an invariant, is `FAILED`. (The second program takes the masked sites from the block's
+`Sites_masked`, as in Task 1.) A traceback from any program the controls run is `FAILED`, whatever the exit
+code.
 
 | Control | What it proves | Good arm, must be seen | Broken arm, must be seen |
 |---|---|---|---|
 | K1 | The walk reads the counts the right way round. | `*2`+`*4` exact, depth 40, call `*2/*4`: `several_fit`, the 8 names of Task 4, `Call_on_list` true. | The same counts with alt and ref swapped at every entry: `none_fits`. |
 | K2 | The cut-off rules out. | The K1 record with `SITE` = `40,0`: `none_fits`; the call's `Fails_at` is exactly `SITE`. | `--level 0`: `Call_on_list` true. |
 | K3 | The spread number matters. | `SITE` = `14,26`: `none_fits`; `Fails_at` is exactly `SITE`. | `--rho 0.03`: `Call_on_list` true. |
-| K4 | The checker catches a wrong block. | `check_list.py` on K1's record with the example's block put in as `Diplotype_list`: exit 0, line `agree`. | Five broken inputs, exit 1 each time: the last name dropped from `Fits`; `Fit[Copies]` of `Described[0].Weakest_site` times 0.999; a key `Frequency` added; `Called` of `g.42126938C>T` in `Caller_sites` raised by 1; the record without its `Diplotype_list` key (line `NO BLOCK`). |
-| K5 | The comparison of runs catches a change. | Three good arms, each `differences 0` and exit 0. `twice`: two copies of the plain folder. `flag`: the plain folder against the flagged folder. `noflag`: the old-style folder against the plain folder. | Each is reported, with exit 1. `twice`: one byte changed in the JSON of the copy; one byte changed in its TSV. `flag`: `Genotype` changed in the flagged copy; `Filter` changed; the TSV changed by one byte; `Diplotype_list` moved to the end of the record; another `Flags` field flipped. `noflag`: `Genotype` changed in the new copy; the TSV changed by one byte; `Flags.diplotype_list` missing in the new copy; `Flags.diplotype_list` true in the new copy; another `Flags` field flipped; two keys of the record swapped. All three modes: two empty folders give `samples 0` and exit 1. |
+| K4 | The checker catches a wrong block. | `check_list.py` on K1's record with the example's block put in as `Diplotype_list`: exit 0, line `agree`. | Six broken inputs. Each must give exit 1, an empty stderr, and the stdout line named here (exit 1 alone is not enough: a crash gives it too). The last name dropped from `Fits`: a line with `DIFFERS: Fits`. `Fit[Copies]` of `Described[0].Weakest_site` times 0.999: `DIFFERS: Described[0].Weakest_site.Fit[`. A key `Frequency` added: an `INVARIANT` line that starts `I9`. `Called` of `g.42126938C>T` in `Caller_sites` raised by 1: an `INVARIANT` line that starts `I12`. `Masked` of `Described[0].Weakest_site` set to `strand_bias_all` while `Sites_masked` is empty: an `INVARIANT` line that starts `I13`. The record without its `Diplotype_list` key: the line `NO BLOCK`. |
+| K5 | The comparison of runs catches a change. | Three good arms, each `differences 0` and exit 0. `twice`: two copies of the plain folder. `flag`: the plain folder against the flagged folder. `noflag`: the old-style folder against the plain folder. | Each is reported, with exit 1. `twice`: one byte changed in the JSON of the copy; one byte changed in its TSV. `flag`: `Genotype` changed in the flagged copy; `Filter` changed; the TSV changed by one byte; `Diplotype_list` moved to the end of the record; another `Flags` field flipped; the first two keys inside `Variant_raw_count` swapped in the flagged copy (reported as `the JSON bytes`). `noflag`: `Genotype` changed in the new copy; the TSV changed by one byte; `Flags.diplotype_list` missing in the new copy; `Flags.diplotype_list` true in the new copy; another `Flags` field flipped; two keys of the record swapped; the first two keys inside `Variant_raw_count` swapped in the new copy (reported as `the JSON bytes`); `"Total_CN":4` written as `"Total_CN":4.0` in the new copy (reported as `the JSON bytes`). All three modes: two empty folders give `samples 0` and exit 1. |
 | K6 | The mixed-in-DNA number matters. | `SITE` = `21,79`: `Call_on_list` true. | `--mix 0`: `Call_on_list` false. |
 | K7 | The scope check is what stops other shapes. | The K1 record with `Total_CN` 5 and `CNV_group` `cn3`: `no_list`, reasons `total_cn`, `cnv_group`. | `--no-scope`: not `no_list`. |
-| K8 | The read-pair step is what shortens the list. | `*1`+`*27` exact, `Variants_called` = [`g.42126938C>T`], call `*1/*27`: 11 names, the first `*1/*27`. With `Variants_called` = [] and call `*1/*1`: 56 names, none holding `*27`. `*27`+`*27` exact, the variant twice in `Variants_called`, call `*27/*27`: one name, `*27/*27`. The same with the variant once: 11 names, `*27/*27` not among them, `Call_on_list` false, `Fails_at_caller_sites` shows `Copies` 2 and `Called` 1. | `--no-caller-sites` on the second record: 95 names. `--no-caller-sites` on the fourth record: 95 names, `*27/*27` among them. |
-| K9 | The same variants, split differently, show as a group. | `*1`+`*32` exact, call `*1/*32`: one group `*1/*32`, `*27/*41`, `*119/*162`; `Printed_by_caller` = [`*1/*32`]; `Chosen_by` `not_recorded`. With `Resolved_by` `resolver`: `Chosen_by` `resolver`. | The same counts with call `*2/*4`: `Printed_by_caller` empty, `Chosen_by` null, `Call_on_list` false. |
+| K8 | The read-pair step is what shortens the list. | `*1`+`*27` exact, `Variants_called` = [`g.42126938C>T`], call `*1/*27`: 11 names, the first `*1/*27`. With `Variants_called` = [] and call `*1/*1`: 56 names, none holding `*27`. `*27`+`*27` exact, the variant twice in `Variants_called`, call `*27/*27`: one name, `*27/*27`. The same with the variant once: 11 names, `*27/*27` not among them, `Call_on_list` false, `Fails_at_caller_sites` shows `Copies` 2 and `Called` 1. The first record with the variant three times in `Variants_called`: `none_fits`, `Fit_before_caller_sites` 95, the call's `Fails_at` empty, and `In_words` holds `together with the caller's own counts`. | `--no-caller-sites` on the second record: 95 names. `--no-caller-sites` on the fourth record: 95 names, `*27/*27` among them. `--no-caller-sites` on the fifth record: 95 names, and `In_words` no longer holds those words. |
+| K9 | The same variants, split differently, show as a group. | `*1`+`*32` exact, call `*1/*32`: one group `*1/*32`, `*27/*41`, `*119/*162`; `Printed_by_caller` = [`*1/*32`]; the group has no key `Chosen_by`; `Call_narrowed_by` `none_recorded`. With `Resolved_by` `resolver`: `Call_narrowed_by` `resolver`. With call `*1/*32;*2/*4`: `Call_on_list` false, and `*27/*41` still has `Separation` `same_variants`. | The same counts with call `*2/*4`: `Printed_by_caller` empty, `Call_on_list` false, no described diplotype has `Separation`. |
+| K10 | A masked site says so, and no fit changes. (This is the block only. The path from the call to the block is the whole-output test of Task 5.) | The K2 record plus the made-up key `Masked_sites` = [[`SITE`, `strand_bias_all`]]: `none_fits`; the call's `Fails_at` record of `SITE` has `Masked` `strand_bias_all`; `Sites_masked` holds that one site. | The same record without the key: `Masked` null and `Sites_masked` empty; still `none_fits`, with the same `Fails_at` site. |
 
 For K5 the records need the full key set the comparison reads. The plain record is K1's record plus, at the
 end and in this order: `Flags` (`{"het_check": false, "diplotype_list": false}`), `Filter` (`"PASS"`),
@@ -2262,7 +2989,11 @@ end and in this order: `Flags` (`{"het_check": false, "diplotype_list": false}`)
 `null`). The flagged record is the plain one with `Flags.diplotype_list` true and the example's block as
 `Diplotype_list` directly before `No_call`. The old-style record is the plain one with `Flags` =
 `{"het_check": false}` and `Tool_commit` = `"old"`. Each folder holds one `s.json` (`{"s": record}`) and one
-`s.tsv` with a line of made-up text.
+`s.tsv` with a line of made-up text. The JSON files are written compact, as the caller writes them:
+`json.dumps(doc, separators=(",", ":"))`. The check on the bytes depends on it. The broken arms that change
+bytes only (keys swapped inside `Variant_raw_count`, `4` written as `4.0`) are made on the text or on the
+ordered document, and each must leave the parsed values equal: the control checks that too, so that it is
+the byte check that catches them.
 
 - [ ] **Step 4: Run the controls and keep the output**
 
@@ -2283,7 +3014,7 @@ git -C /home/parlar_ai/dev/cyrius-rs-candidate-set commit -m "code: diplotype li
 
 Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>"
 git -C /home/parlar_ai/dev/cyrius-rs-candidate-set add experiments/candidate-set/controls.txt
-git -C /home/parlar_ai/dev/cyrius-rs-candidate-set commit -m "controls: diplotype list — K1 to K9, each with an arm broken on purpose
+git -C /home/parlar_ai/dev/cyrius-rs-candidate-set commit -m "controls: diplotype list — K1 to K10, each with an arm broken on purpose
 
 Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>"
 ```
@@ -2311,7 +3042,8 @@ scripts are written, tried on made-up input and committed (Step 1) before any re
   Task 7 (for the try-out only); `list_model.genotype_key`, `list_model.genotype_name`.
 - Produces: `run_63.py OLD_BIN NEW_BIN OUT_ROOT`; `read_result.py RUN_DIR TRUTH_TSV CHECK_TXT OUT_TSV`;
   `look63.tsv`, one row per sample: `sample, status, n_fits, fit_before_caller_sites, call_on_list,
-  truth_on_list, n_same_variants_groups, phenotype_of_listed, check`. No read count is written to it.
+  truth_on_list, n_same_variants_groups, call_narrowed_by, phenotype_of_listed, n_masked, check`. No read
+  count is written to it.
 
 - [ ] **Step 1: Write the two scripts, try the reading on made-up blocks, commit**
 
@@ -2330,9 +3062,11 @@ flags are `--strand-bias-all --fuzzy-match --changepoint-hybrid --het-check`, `-
 
 Create `experiments/candidate-set/read_result.py`. It reads the run folder `RUN_DIR` (one `<sample>.json`
 per sample), the columns `sample` and `truth` of `TRUTH_TSV`, and the checker's lines in `CHECK_TXT`. It
-writes `OUT_TSV` with the columns of "Produces" and prints the eight counts of Step 5, and nothing else. It
+writes `OUT_TSV` with the columns of "Produces" and prints the nine counts of Step 5, and nothing else. It
 never prints or writes a read count. `call_on_list` and `truth_on_list` are `yes` or `no`, and `-` for a
-sample with `no_list`. `check` is `agree` when the sample has exactly one line in `CHECK_TXT` and that line
+sample with `no_list`. "A sample with a list" is one whose `Status` is not `no_list`: a `none_fits` sample
+is one, with a list of length 0. A median is the usual one: the middle value, or the mean of the two middle
+values. `check` is `agree` when the sample has exactly one line in `CHECK_TXT` and that line
 ends in `agree`; else `DIFFERS`.
 
 Try it on made-up input before any real sample is run:
@@ -2366,11 +3100,12 @@ Expected counts for the three made-up samples `good`, `fails` and `cn3`:
 1. `several_fit` 1, `none_fits` 1, `no_list` 1 with the reasons `total_cn, cnv_group`.
 2. `Call_on_list` false: 1, the sample `fails`.
 3. Truth on the list: 1 of the 2 samples with a list; not on it: `fails`.
-4. `one_fits`: 0 samples.
+4. `one_fits`: 0 samples (so 0 where the one is the truth, and 0 with `Fit_before_caller_sites` = 1).
 5. Length of `Fits`: median 4, largest 8, at most ten: 2.
 6. `Fit_before_caller_sites` larger than the list: 1 sample (`good`, 9 against 8); equal to 1: 0 samples.
 7. `Same_variants`: 0 samples with a group.
 8. `Phenotype_of_listed` among the `several_fit` samples: one value, once.
+9. `Sites_masked`: 0 samples with a masked site, 0 masked sites in all.
 
 The table has three rows and no read count. If the script prints something else, fix the script, not these
 numbers.
@@ -2444,13 +3179,20 @@ It prints these counts, and nothing else:
 2. `Call_on_list` false: how many, and which samples.
 3. Truth on the list: the truth's key is `list_model.genotype_key(truth)` (`*A(*B)` reads as `*B`); it is
    on the list when `list_model.genotype_name` of that key is in `Fits`. How many of the samples with a
-   list; which are not.
-4. Of the `one_fits` samples: in how many the one diplotype is the truth.
-5. The length of `Fits`: median, largest, how many have at most ten.
+   list (`none_fits` samples count, and their truth is not on it); which are not.
+4. Of the `one_fits` samples: in how many the one diplotype is the truth; and in how many
+   `Fit_before_caller_sites` is 1. In those the one rests on the panel sites alone. In the others it rests
+   on the caller's counts at the read-pair sites as well.
+5. The length of `Fits` over the samples with a list (`none_fits` counts as 0): median, largest, how many
+   have at most ten.
 6. The read-pair step: in how many samples `Fit_before_caller_sites` is larger than `len(Fits)`; how many
    samples have `Fit_before_caller_sites` = 1.
-7. `Same_variants`: how many samples have a group; how often each `Chosen_by` value shows.
+7. `Same_variants`: how many samples have a group; among those, how often each `Call_narrowed_by` value
+   shows.
 8. `Phenotype_of_listed` among the `several_fit` samples: how many of each value.
+9. `Sites_masked`: how many samples have at least one masked site; how many masked sites in all; how many
+   of each `By`. This is the first run of the mark on real reads. A count of 0 says nothing about whether
+   the mark works: the whole-output test of Task 5 is the check of that (Limits).
 
 Predictions, written before the run. Each is PREDICTED, not run.
 
@@ -2461,6 +3203,8 @@ Predictions, written before the run. Each is PREDICTED, not run.
 | `one_fits` | 31 | design page section 6: 14, plus 17 whose extra diplotypes came only from the read-pair sites |
 | `Call_on_list` false | 0 | November: 63 of 63 were left by the panel sites. Not certain: the read-pair step is new here, and a call made by the fuzzy match or by a rule need not carry exactly the variants in `Variants_called`. |
 | truth not on the list | 0 | November: 0. Not certain: the read-pair step can drop the truth when the caller's count at such a site is wrong. |
+| `one_fits` with `Fit_before_caller_sites` = 1 | 14 | the same 14 as above: these rest on the panel sites alone. The other 17 of the 31 rest on the caller's read-pair counts as well. |
+| samples with a masked site | not predicted | never counted before |
 
 A missed prediction is written on the result page as "predicted X, found Y", with the samples named. The
 cause is looked up in the blocks themselves, never in the reads. No number of the rule is changed.
@@ -2469,7 +3213,7 @@ cause is looked up in the blocks themselves, never in the reads. No number of th
 
 Create `experiments/candidate-set/RESULT.md`. Its first line: PASSED or FAILED for the five gates together,
 then on the same line `truth not on the list: N of M samples with a list; call not on the list: N`. Then
-the five gates with the printed lines; the eight counts; the table of predictions against findings; the
+the five gates with the printed lines; the nine counts; the table of predictions against findings; the
 limits of this plan; and the answer to "would we build it this way again?". The page is short and uses
 short sentences.
 
@@ -2498,9 +3242,25 @@ shape comes next (design page, section 5).
   and never sets the Filter.
 - **The variant g.42130655-42130656insA** is judged by the rule from its panel counts. No sample with a
   `*15`-type insertion has been run through it. Not tested.
-- **`Chosen_by` can say `not_recorded`.** Today's caller does not record two of its narrowing steps.
-- **The filter that masked a site is not named, and a masked site carries no mark.** The raw count and the
-  caller's own count are shown; the reader has to see that they disagree.
+- **`Call_narrowed_by` is about the call, not about a group**, and it can say `none_recorded`: today's
+  caller does not record two of its narrowing steps. Which step, if any, chose between the members of a
+  `Same_variants` group is not known, and the block does not say.
+- **A masked site is marked; what tests the mark, and what does not.** The helper `masked_sites` is
+  unit-tested for both names. The whole path from the call to the block is tested on a made-up BAM for
+  `noisy_var_strand_filter` only (Task 5). `strand_bias_all` has no such test: it needs the flag
+  `--strand-bias-all` and several alt reads on one strand, which would also change the call of the made-up
+  sample. The second program does not check the list of masked sites: it takes the list from the block, and
+  I13 checks only that each mark is possible. The 63-sample look is the first run on real reads (count 9),
+  and a 0 there proves nothing.
+- **Read `Masked` together with `Called`.** A masked site can be one the caller could not call (`Called` is
+  `null`): the caller calls a noisy site with the alt count as given and with it emptied, and gives no call
+  when the two differ. Then it did not read the emptied count as "no copy". The mark covers the two strand
+  tests only. A site where `Raw` and `Called` disagree for another reason (the copy-number call, a rule of
+  the matcher) carries no mark.
+- **A diplotype can be on the list only because no read covers the site where it differs from the call.**
+  Its entry says `no_reads_where_they_differ`, and `Sites_no_reads` names the sites.
+- **`Fails_at` shows one table pair of the call**, the one that comes closest. Other table pairs of the same
+  diplotype (other sub-alleles) fail at other sites. They are not shown.
 - **The phenotype fields are not worked out a second time.** They come from the caller's own functions and
   are tested against those functions.
 - **Lists are long at 30x.** A made-up `*1/*1` at depth 40 lists 56 diplotypes, because one spread number
@@ -2511,14 +3271,22 @@ shape comes next (design page, section 5).
 - **The 63-sample look proves little.** Seen counts; 25 of the samples were used to fit the model's numbers.
   All 63 are plain two-copy calls, so on real data rule 8 is checked for that shape only; other shapes are
   covered by the simulated samples of `whole_output.rs`.
-- **What the cut-off means:** if the model is right, the truth is dropped in at most about 1 in 100 two-copy
-  samples. Not proven.
+- **What the cut-off means:** if the model is right, the panel sites drop the truth in at most about 1 in 100
+  two-copy samples. Not proven. It says nothing about the read-pair step: there the list takes the caller's
+  count as it is, the model judges nothing, and no rate is known.
 - **Sites are judged as if separate**, though most fragments count at two or more sites. Mixed-in DNA is
   allowed up to 3 % always.
 - **Six table rows can never be on a list:** the rows with `exon9gc` (`*4.013`, `*36`, `*36.004`, `*36.005`,
   `*83`, `*141`).
-- **A read-pair site where `Raw` and `Called` disagree gives no warning.** Both are shown, nothing more. The
-  simulated sample shows it: `Raw` `50,50`, `Called` 0, status `one_fits`.
+- **The list rests on the caller's counts at the three read-pair sites**, also when `Raw` and `Called`
+  disagree there. The simulated sample shows it: `Raw` `50,50`, `Called` 0; ten diplotypes fit the panel
+  sites, one is left. The block says so in the `Note` and in the sentence (`Before the caller's own counts
+  at the three read-pair sites were applied, 10 fit.`), and it shows both numbers. It does not judge them.
+- **Fits within float noise of each other count as equal** (1 part in 1,000 million, at every size of fit).
+  Which of two such sites or pairs is shown is then decided by the order of the site file or of the table,
+  not by the reads. Two fits that differ by almost exactly that much could count as tied in one program and
+  not in the other. That was not seen on the made-up counts; on real data it would show as a difference at
+  gate G4, and its cause would be looked up by hand.
 - **Listed diplotypes are not compared with each other** when today's call is not on the list.
 - **A sample with reads at few panel sites gets a very long list** (one judged site, made-up: 9,870 names).
   There is no size cap on `Fits`.
@@ -2528,5 +3296,5 @@ shape comes next (design page, section 5).
 
 ## Fixes are tagged
 
-A fix made while building names the choice of this plan it patches (S1 to S6, O1 to O14), in its commit
+A fix made while building names the choice of this plan it patches (S1 to S6, O1 to O16), in its commit
 message. When one choice has three patches, building stops and that choice goes back to the owner.

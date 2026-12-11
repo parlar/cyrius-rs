@@ -45,6 +45,11 @@ def test_table_sizes():
     assert len(M.panel) == 159 and sum(1 for p in M.panel if p[1]) == 19
     assert len(M.star) == 213 and sum(1 for t in M.star.values() if "exon9gc" in t) == 6
     assert M.level == 0.01 / 159 == 6.289308176100629e-05
+    # The nine noisy sites are the caller's own list (`call_variants::NOISY_VAR`), in its order.
+    import re
+    src = open(os.path.join(REPO, "cyrius-rs", "src", "caller", "call_variants.rs")).read()
+    body = re.search(r"pub const NOISY_VAR: &\[&str\] = &\[(.*?)\];", src, re.S).group(1)
+    assert tuple(re.findall(r'"([^"]+)"', body)) == lm.NOISY_SITES and len(lm.NOISY_SITES) == 9
 
 
 def test_tiny_cases_give_the_design_page_lists():
@@ -69,10 +74,11 @@ def test_c2_is_described_as_the_design_page_sketches_it():
     assert (other["Diplotype"], other["Is_call"], call["Diplotype"], call["Is_call"]) == ("*2/*4", False, "*4/*65", True)
     w = other["Weakest_site"]
     assert (w["Site"], w["Alt"], w["Ref"], w["Of"], w["Copies"]) == (S100, 22, 4, 2, 1)
-    assert close(w["Fit"][1], 0.007938417663664321) and close(call["Weakest_site"]["Fit"][2], 0.059974315540111046)
+    assert close(w["Fit"][1], 0.007938417663665017) and close(call["Weakest_site"]["Fit"][2], 0.059974315540111046)
+    assert w["Masked"] is None and b["Sites_masked"] == []
     d = other["Differs_from_call"]
     assert len(d) == 1 and (d[0]["Site"], d[0]["Copies"], d[0]["Copies_call"]) == (S100, [1], [2])
-    assert call["Differs_from_call"] == []
+    assert call["Differs_from_call"] == [] and "Separation" not in other and "Separation" not in call
     assert b["In_words"] == ("2 diplotypes fit. Today's call *4/*65 is on the list. "
                              "Only g.42130692G>A separates *2/*4 from it: 22 alt / 4 ref.")
 
@@ -85,8 +91,10 @@ def test_none_fits_shows_where_the_call_fails_and_suggests_nothing():
     assert (entry["In_table"], entry["On_list"]) == (True, False)
     assert [(r["Site"], r["Alt"], r["Ref"], r["Copies"]) for r in entry["Fails_at"]] == [(S4181, 0, 30, 1), (S100, 0, 30, 1)]
     assert b["In_words"] == "Today's call *1/*4 is not on the list. No diplotype in the table fits the read counts."
-    assert b["Note"] == lm.NOTE == ("exploratory; reads lost in mapping are not in the model; this is not a PASS; "
-                                    "a fit is not the chance that a diplotype is right; the order of the list means nothing")
+    assert b["Note"] == lm.NOTE == (
+        "exploratory; reads lost in mapping are not in the model; "
+        "the caller's counts at the three read-pair sites are taken as they are; this is not a PASS; "
+        "a fit is not the chance that a diplotype is right; the order of the list means nothing")
 
 
 def test_full_table_exact_pair_and_the_fixture_site():
@@ -119,6 +127,17 @@ def test_the_read_pair_step():
     assert bad["Call_on_list"] is False
     assert bad["Call"][0]["Fails_at"] == []
     assert [(r["Site"], r["Copies"], r["Called"]) for r in bad["Call"][0]["Fails_at_caller_sites"]] == [("g.42126938C>T", 1, 0)]
+    # The sentence says when the list rests on the caller's own counts at the read-pair sites.
+    before = " Before the caller's own counts at the three read-pair sites were applied, 95 fit."
+    assert once["In_words"] == "11 diplotypes fit." + before + " Today's call *1/*27 is on the list."
+    assert never["In_words"] == "56 diplotypes fit." + before + " Today's call *1/*1 is on the list."
+    assert bad["In_words"] == "Today's call *1/*27 is not on the list. 56 diplotypes fit." + before
+    assert off["In_words"] == "95 diplotypes fit. Today's call *1/*1 is on the list."
+    three = M.block(record(c, toks * 3, "*1/*27"))        # a count no table pair has: the step removes all 95
+    assert (three["Status"], three["Fit_before_caller_sites"]) == ("none_fits", 95)
+    assert three["In_words"] == ("Today's call *1/*27 is not on the list. No diplotype in the table fits the read "
+                                 "counts together with the caller's own counts at the three read-pair sites." + before)
+    assert three["Call"][0]["Fails_at"] == [] and len(three["Call"][0]["Fails_at_caller_sites"]) == 1
 
 
 def test_same_variants_split_differently():
@@ -126,14 +145,16 @@ def test_same_variants_split_differently():
     b = M.block(record(c, toks, "*1/*32"))
     assert (len(b["Fits"]), b["Fit_before_caller_sites"], b["Not_described"], len(b["Described"])) == (14, 51, 4, 10)
     assert b["Fits"][:3] == ["*1/*32", "*27/*41", "*27/*138"] and b["Fits"][-1] == "*119/*162"
-    assert b["Same_variants"] == [{"Diplotypes": ["*1/*32", "*27/*41", "*119/*162"],
-                                   "Printed_by_caller": ["*1/*32"], "Chosen_by": "not_recorded"}]
+    assert b["Same_variants"] == [{"Diplotypes": ["*1/*32", "*27/*41", "*119/*162"], "Printed_by_caller": ["*1/*32"]}]
+    assert b["Call_narrowed_by"] == "none_recorded"
     by_name = {d["Diplotype"]: d for d in b["Described"]}
     assert by_name["*27/*41"]["Differs_from_call"] == [] and by_name["*27/*41"]["Separation"] == "same_variants"
     assert [r["Site"] for r in by_name["*27/*138"]["Differs_from_call"]] == ["g.42126647C>T"]
     for extra, want in (({"Resolved_by": "fragment_phase"}, "read_backed_phasing"), ({"Resolved_by": "resolver"}, "resolver"),
-                        ({"Call_info": "pick_common_allele"}, "rare_allele_rule")):
-        assert M.block(record(c, toks, "*1/*32", **extra))["Same_variants"][0]["Chosen_by"] == want
+                        ({"Call_info": "pick_common_allele"}, "rare_allele_rule"),
+                        ({"Resolved_by": "resolver", "Call_info": "pick_common_allele"}, "resolver")):
+        narrowed = M.block(record(c, toks, "*1/*32", **extra))
+        assert narrowed["Call_narrowed_by"] == want and "Chosen_by" not in narrowed["Same_variants"][0]
     both = M.block(record(c, toks, "*1/*32;*27/*41"))
     assert both["Call_on_list"] is True and both["Same_variants"][0]["Printed_by_caller"] == ["*1/*32", "*27/*41"]
 
@@ -148,6 +169,7 @@ def test_scope_and_unreadable_counts():
     b = M.block(record(dict(c, **{SITE: "many"}), toks, "*1/*2"))
     assert (b["Status"], b["Reason"], b["In_words"]) == ("no_list", [f"counts_unreadable: {SITE}"],
                                                          f"No list: counts_unreadable: {SITE}.")
+    assert M.block(record(None, [], "*1/*1"), use_scope=False)["Reason"] == ["no_counts"]
     half = M.block(record({n: "20,20" for n, _ in M.panel}, [], "*1/*2"))
     assert half["Status"] == "none_fits" and len(half["Call"][0]["Fails_at"]) == 157
 
@@ -163,7 +185,10 @@ def test_a_variant_on_both_copies_needs_the_callers_count_of_two():
     assert (len(once["Fits"]), once["Fits"][0], once["Call_on_list"], "*27/*27" in once["Fits"]) == (11, "*1/*27", False, False)
     assert once["Call"][0]["Fails_at"] == []
     assert once["Call"][0]["Fails_at_caller_sites"] == [{"Site": "g.42126938C>T", "Raw": None, "Copies": 2, "Called": 1}]
-    assert once["In_words"] == "Today's call *27/*27 is not on the list. 11 diplotypes fit."
+    assert once["In_words"] == ("Today's call *27/*27 is not on the list. 11 diplotypes fit. "
+                                "Before the caller's own counts at the three read-pair sites were applied, 95 fit.")
+    assert twice["In_words"] == ("One diplotype fits: *27/*27. Before the caller's own counts at the three read-pair "
+                                 "sites were applied, 95 fit. Today's call *27/*27 is on the list.")
 
 
 def test_a_call_partly_on_the_list():
@@ -171,10 +196,20 @@ def test_a_call_partly_on_the_list():
     b = M.block(record(c, toks, "*2/*4;*1/*1"))
     assert b["Call_on_list"] is False and b["Same_variants"] == []
     assert [(e["Diplotype"], e["In_table"], e["On_list"]) for e in b["Call"]] == [("*2/*4", True, True), ("*1/*1", True, False)]
-    assert b["In_words"] == "Today's call *2/*4;*1/*1 is only partly on the list. 8 diplotypes fit."
+    assert b["In_words"] == ("Today's call *2/*4;*1/*1 is only partly on the list. 8 diplotypes fit. "
+                             "Before the caller's own counts at the three read-pair sites were applied, 9 fit.")
     assert (b["Described"][0]["Diplotype"], b["Described"][0]["Is_call"], b["Described"][0]["Differs_from_call"]) == ("*2/*4", True, [])
     assert [r["Site"] for r in b["Described"][1]["Differs_from_call"]] == ["g.42129910C>G"]
     assert len(b["Call"][1]["Fails_at"]) == 7 and b["Call"][1]["Fails_at_caller_sites"] == []
+    # One on-list option is enough for the comparison, and so for `Separation` (review finding 5).
+    c, toks = exact(("*1", "*32"))
+    b = M.block(record(c, toks, "*1/*32;*2/*4"))
+    assert b["Call_on_list"] is False
+    assert [(e["Diplotype"], e["On_list"]) for e in b["Call"]] == [("*1/*32", True), ("*2/*4", False)]
+    by_name = {d["Diplotype"]: d for d in b["Described"]}
+    assert by_name["*27/*41"]["Differs_from_call"] == [] and by_name["*27/*41"]["Separation"] == "same_variants"
+    assert by_name["*1/*32"]["Is_call"] is True and "Separation" not in by_name["*1/*32"]
+    assert b["Same_variants"] == [{"Diplotypes": ["*1/*32", "*27/*41", "*119/*162"], "Printed_by_caller": ["*1/*32"]}]
 
 
 def test_no_read_at_any_site_gives_no_list():
@@ -192,6 +227,110 @@ def test_no_read_at_any_site_gives_no_list():
 def test_depth_decides_how_long_the_list_is():
     assert len(M.block(record(flat(40, {}), [], "*1/*1"))["Fits"]) == 56
     assert M.block(record(flat(100, {}), [], "*1/*1"))["Fits"] == ["*1/*1"]
+
+
+def test_the_tail_sums_both_tails():
+    # A tiny upper tail is a small number, not zero (the page's own tail, 1 minus the lower, gives 0.0 here).
+    assert close(M.tail(40, 0, 0, 2), 2.2311665907887433e-23) and float(M.page.tail(40, 0, 0, 2)) == 0.0
+    # Where the page's tail is not tiny the two agree.
+    for alt, ref, k, n in ((22, 4, 1, 2), (22, 4, 2, 2), (0, 46, 1, 2), (64, 306, 1, 2), (3, 27, 1, 4), (20, 20, 1, 2)):
+        assert lm.tied(M.tail(alt, ref, k, n), float(M.page.tail(alt, ref, k, n))), (alt, ref, k, n)
+    # Mirror counts give the same fit up to float noise: equal by the tie rule, not always equal bit for bit.
+    assert lm.tied(M.tail(14, 26, 1, 2), M.tail(26, 14, 1, 2)) and M.tail(14, 26, 1, 2) != M.tail(26, 14, 1, 2)
+    # The tie rule is relative at every size of fit: two tiny fits that are far apart are not tied.
+    assert not lm.tied(1e-20, 1e-14) and not lm.tied(1e-14, 1e-20) and lm.tied(1e-20 * (1 + 1e-11), 1e-20)
+    assert lm.tied(0.0, 0.0) and not lm.tied(1e-300, 0.0)
+
+
+def test_near_ties_go_to_the_earlier_site():
+    # g.42127941G>A stands before g.42130692G>A in the site file. `*2/*4` carries each on one copy.
+    c, toks = exact(("*2", "*4"))
+    for first, second in (("26,14", "14,26"), ("14,26", "26,14")):
+        b = M.block(record(dict(c, **{S2851: first, S100: second}), toks, "*2/*4"))
+        w = [d for d in b["Described"] if d["Is_call"]][0]["Weakest_site"]
+        assert (w["Site"], w["Raw"], w["Copies"]) == (S2851, first, 1) and close(w["Fit"][1], 0.2647350357148512)
+
+
+# Two made-up tables for the choice between two table pairs of one diplotype. R1 stands before R2 in the site
+# file. In T1 the first pair of `*1/*2` in walk order (`*1`+`*2`) has its worst site at R2 and the second
+# (`*1.002`+`*2`) at R1. In T2 it is the other way round.
+R1, R2, CS = S2851, S100, "g.42126938C>T"
+T1 = {"*1": [], "*1.002": [R1, R2], "*2": [R2]}
+T2 = {"*1": [R1, R2], "*1.002": [], "*2": [R2]}
+
+
+def test_the_best_pair_of_a_diplotype_and_its_ties():
+    def weakest(table, c1, c2):
+        b = M.block(record(flat(30, {R1: c1, R2: c2}), [], "*1/*2"), star=table)
+        assert (b["Fits"], b["Pairs_tested"], b["Pairs_fit"]) == (["*1/*1", "*1/*2", "*2/*2"], 6, 4)
+        w = [d for d in b["Described"] if d["Is_call"]][0]["Weakest_site"]
+        return w["Site"], w["Raw"], w["Copies"], w["Fit"][w["Copies"]]
+    # Mirror counts: the two pairs' worst fits are equal on paper. The first pair in walk order is shown,
+    # whichever of the two comes out larger in the last digits.
+    assert M.tail(5, 25, 1, 2) != M.tail(25, 5, 1, 2) and lm.tied(M.tail(5, 25, 1, 2), M.tail(25, 5, 1, 2))
+    site, raw, copies, fit = weakest(T1, "5,25", "25,5")
+    assert (site, raw, copies) == (R2, "25,5", 1) and close(fit, 0.007451843067882385)
+    site, raw, copies, fit = weakest(T2, "5,25", "25,5")
+    assert (site, raw, copies) == (R1, "5,25", 1) and close(fit, 0.007451843067882386)
+    # Not tied: the pair with the higher worst fit is shown, here the second in walk order.
+    site, raw, copies, fit = weakest(T1, "4,26", "27,3")
+    assert (site, raw, copies) == (R1, "4,26", 1) and close(fit, 0.002505207850369804)
+
+
+def test_the_failing_pair_of_the_call_and_its_ties():
+    def fails(table, c1, c2):
+        b = M.block(record(flat(40, {R1: c1, R2: c2}), [], "*1/*2"), star=table)
+        assert (b["Fits"], b["Call_on_list"]) == (["*2/*2"], False)
+        e = b["Call"][0]
+        return [(r["Site"], r["Alt"], r["Ref"], r["Copies"]) for r in e["Fails_at"]], e["Fails_at_caller_sites"]
+    # Mirror counts, both pairs fail: tied, so the first pair in walk order is shown.
+    assert M.tail(2, 40, 1, 2) != M.tail(40, 2, 1, 2) and lm.tied(M.tail(2, 40, 1, 2), M.tail(40, 2, 1, 2))
+    assert fails(T1, "2,40", "40,2") == ([(R2, 40, 2, 1)], [])
+    assert fails(T2, "2,40", "40,2") == ([(R1, 2, 40, 1)], [])
+    # Not tied: the pair that comes closest (the higher worst fit) is shown, here the second in walk order.
+    assert fails(T1, "3,37", "39,1") == ([(R1, 3, 37, 1)], [])
+    # A pair that passes the read-pair step goes before one that does not, also when its fit is lower.
+    only_first_passes = {"*1": [], "*1.002": [R1, R2, CS], "*2": [R2]}
+    assert fails(only_first_passes, "3,37", "39,1") == ([(R2, 39, 1, 1)], [])
+    # When no pair passes that step, all are looked at, and the block shows both kinds of failure.
+    none_passes = {"*1": [CS], "*1.002": [R1, R2, CS], "*2": [R2]}
+    assert fails(none_passes, "3,37", "39,1") == ([(R1, 3, 37, 1)], [{"Site": CS, "Raw": None, "Copies": 1, "Called": 0}])
+
+
+def test_a_site_without_reads_is_not_called_the_separator():
+    over = {S100: "0,0", S1847: "14,13", S2851: "13,15", S4181: "28,0"}
+    b = M.block(record(flat(28, over), [], "*4/*65"), star=TINY)
+    assert (b["Status"], b["Fits"], b["Sites_no_reads"]) == ("several_fit", ["*2/*4", "*4/*65"], [S100])
+    d = b["Described"][0]["Differs_from_call"]
+    assert [(r["Site"], r["Alt"], r["Ref"], r["Copies"], r["Copies_call"]) for r in d] == [(S100, 0, 0, [1], [2])]
+    assert b["In_words"] == ("2 diplotypes fit. Today's call *4/*65 is on the list. "
+                             "*2/*4 differs from it only at g.42130692G>A, which has no reads.")
+    # The same is said in the entry itself, however many fit.
+    assert b["Described"][0]["Separation"] == "no_reads_where_they_differ" and "Separation" not in b["Described"][1]
+
+
+def test_a_masked_site_says_so():
+    c, toks = exact(("*2", "*4"))
+    rec = record(dict(c, **{SITE: "40,0"}), toks, "*2/*4")
+    b = M.block(rec, masked=[(SITE, "strand_bias_all")])
+    fails = b["Call"][0]["Fails_at"]
+    assert [(r["Site"], r["Masked"]) for r in fails] == [(SITE, "strand_bias_all")]
+    assert list(fails[0]) == ["Site", "Raw", "Alt", "Ref", "Of", "Fit", "Called", "Masked", "Copies"]
+    assert b["Sites_masked"] == [{"Site": SITE, "By": "strand_bias_all"}]
+    plain = M.block(rec)
+    assert plain["Call"][0]["Fails_at"][0]["Masked"] is None and plain["Sites_masked"] == []
+    assert plain["Status"] == b["Status"] == "none_fits"   # the mark changes no fit: the rule judges raw counts
+
+
+def test_the_block_has_the_agreed_keys_in_order():
+    c, toks = exact(("*1", "*32"))
+    b = M.block(record(c, toks, "*1/*32"))
+    assert list(b) == ["Status", "Note", "In_words", "Shape", "Cut_off", "Model", "Pairs_tested", "Pairs_fit",
+                       "Fit_before_caller_sites", "Fits", "Call_on_list", "Call", "Call_narrowed_by", "Described",
+                       "Not_described", "Same_variants", "Caller_sites", "Sites_judged", "Sites_no_reads",
+                       "Sites_masked", "No_counts"]
+    assert list(b["Same_variants"][0]) == ["Diplotypes", "Printed_by_caller"]
+    assert list(M.block(record(c, toks, "*1/*2x2", Total_CN=5))) == ["Status", "Note", "In_words", "Reason"]
 
 
 if __name__ == "__main__":

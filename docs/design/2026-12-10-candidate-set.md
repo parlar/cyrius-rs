@@ -7,6 +7,17 @@ eight rules. Draft 1 was checked by three reviewers; their findings are in this 
 Draft 2, the page the owner saw, was not checked again. This page is draft 2 with the decision filled in and
 section 11 added.
 
+**Note of 2026-12-11.** The build plan (`docs/superpowers/plans/2026-12-11-diplotype-list.md`, section
+"Revision 2") changes four statements of this page, after two reviews. Where the two differ, the plan decides.
+The text below is left as it was agreed.
+
+- Sections 4 and 8, "the step that chose it" per group: the step is shown once, for the call as a whole.
+- Section 6, taking the read-pair sites from the caller "should bring them to `one_fits`": it does, and then
+  the one that is left rests on the caller's counts at those sites. The block says so.
+- Section 7, the cut-off's "1 in 100": it covers the panel sites only, not the read-pair step.
+- Section 4, "compared with today's call, when it is on the list": for a call with several `;` options, one
+  option on the list is enough.
+
 ## 1. The job
 
 The person who signs off a CYP2D6 result gets, per sample, a list of every diplotype (pair of star alleles, like
