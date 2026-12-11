@@ -1,0 +1,61 @@
+panel 159 homology 19 star rows 213 with exon9gc 6
+LEVEL 6.289308176100629e-05
+
+== tiny cases (five-row table; every other panel entry 0 alt)
+C1 call *2/*4 {"Status": "one_fits", "Pairs_tested": 15, "Pairs_fit": 1, "Fit_before_caller_sites": 1, "Fits": ["*2/*4"], "Call_on_list": true, "Not_described": 0}
+     *2/*4 is_call True weakest ('g.42127941G>A', 16, 14, 1, 0.9916523224984293) differs [] 
+     call entry *2/*4 True True [] []
+C2 call *4/*65 {"Status": "several_fit", "Pairs_tested": 15, "Pairs_fit": 2, "Fit_before_caller_sites": 2, "Fits": ["*2/*4", "*4/*65"], "Call_on_list": true, "Not_described": 0}
+     *2/*4 is_call False weakest ('g.42130692G>A', 22, 4, 1, 0.007938417663664321) differs [('g.42130692G>A', 22, 4, [1], [2], 0)] 
+     *4/*65 is_call True weakest ('g.42130692G>A', 22, 4, 2, 0.059974315540111046) differs [] 
+     call entry *4/*65 True True [] []
+C3 call *4/*65 {"Status": "several_fit", "Pairs_tested": 15, "Pairs_fit": 2, "Fit_before_caller_sites": 2, "Fits": ["*2/*4", "*4/*65"], "Call_on_list": true, "Not_described": 0}
+     *2/*4 is_call False weakest ('g.42130692G>A', 24, 3, 1, 0.001717901837768654) differs [('g.42130692G>A', 24, 3, [1], [2], 0)] 
+     *4/*65 is_call True weakest ('g.42130692G>A', 24, 3, 2, 0.16869844060245898) differs [] 
+     call entry *4/*65 True True [] []
+C4 call *4/*65 {"Status": "one_fits", "Pairs_tested": 15, "Pairs_fit": 1, "Fit_before_caller_sites": 1, "Fits": ["*4/*65"], "Call_on_list": true, "Not_described": 0}
+     *4/*65 is_call True weakest ('g.42130692G>A', 154, 28, 2, 0.008120081819267749) differs [] 
+     call entry *4/*65 True True [] []
+C5 call *1/*4 {"Status": "none_fits", "Pairs_tested": 15, "Pairs_fit": 0, "Fit_before_caller_sites": 0, "Fits": [], "Call_on_list": false, "Not_described": 0}
+     call entry *1/*4 True False [('g.42126611C>G', 0, 30, 1, None, 0), ('g.42130692G>A', 0, 30, 1, None, 0)] []
+C6 call *1/*2 {"Status": "several_fit", "Pairs_tested": 15, "Pairs_fit": 2, "Fit_before_caller_sites": 2, "Fits": ["*1/*2", "*1/*65"], "Call_on_list": true, "Not_described": 0}
+     *1/*2 is_call True weakest ('g.42130692G>A', 3, 27, 0, 0.20373676989951184) differs [] 
+     *1/*65 is_call False weakest ('g.42130692G>A', 3, 27, 1, 0.0006926567464261193) differs [('g.42130692G>A', 3, 27, [1], [0], 0)] 
+     call entry *1/*2 True True [] []
+C7 call *2/*4 {"Status": "none_fits", "Pairs_tested": 15, "Pairs_fit": 0, "Fit_before_caller_sites": 0, "Fits": [], "Call_on_list": false, "Not_described": 0}
+     call entry *2/*4 True False [('g.42130692G>A', 64, 306, 1, None, 0)] []
+
+== simulated sample (pinned record of tests/whole_output.rs): 162 count entries
+{"Status": "one_fits", "Pairs_tested": 21528, "Pairs_fit": 1, "Fit_before_caller_sites": 10, "Fits": ["*1/*1"], "Call_on_list": true, "Not_described": 0}
+   described [('*1/*1', True, 'g.42126611C>G', 1.0)]
+   same [] caller sites {'g.42126938C>T': {'Raw': '50,50', 'Called': 0}, 'g.42127526C>T': {'Raw': '0,50', 'Called': 0}, 'g.42127556T>C': {'Raw': '0,50', 'Called': 0}} judged 159 no reads []
+   without the caller-site step: {"Status": "several_fit", "Pairs_tested": 21528, "Pairs_fit": 10, "Fit_before_caller_sites": 10, "Fits": ["*1/*1", "*1/*27", "*1/*127", "*1/*139", "*27/*27", "*27/*127", "*27/*139", "*127/*127", "*127/*139", "*139/*139"], "Call_on_list": true, "Not_described": 0}
+
+== full table
+K1 *2_*4 exact, depth 40: {"Status": "several_fit", "Pairs_tested": 21528, "Pairs_fit": 10, "Fit_before_caller_sites": 9, "Fits": ["*2/*4", "*4/*11", "*4/*31", "*4/*55", "*4/*85", "*4/*98", "*4/*125", "*4/*128"], "Call_on_list": true, "Not_described": 0}
+   weakest of the call: [('g.42126611C>G', 1.0)]
+K1 swapped: {"Status": "none_fits", "Pairs_tested": 21528, "Pairs_fit": 0, "Fit_before_caller_sites": 0, "Fits": [], "Call_on_list": false, "Not_described": 0}
+   fixture site g.42128071C>G count for *2_*4: 0,40
+K2 40,0 {"Status": "none_fits", "Pairs_tested": 21528, "Pairs_fit": 0, "Fit_before_caller_sites": 0, "Fits": [], "Call_on_list": false, "Not_described": 0} call: [(False, [('g.42128071C>G', 40, 0, 0, None, 0)])]
+    level 0: True
+K3 14,26 {"Status": "none_fits", "Pairs_tested": 21528, "Pairs_fit": 0, "Fit_before_caller_sites": 0, "Fits": [], "Call_on_list": false, "Not_described": 0} call: [(False, [('g.42128071C>G', 14, 26, 0, None, 0)])]
+    rho 0.03: True
+K6 21,79 {"Status": "several_fit", "Pairs_tested": 21528, "Pairs_fit": 10, "Fit_before_caller_sites": 9, "Fits": ["*2/*4", "*4/*11", "*4/*31", "*4/*55", "*4/*85", "*4/*98", "*4/*125", "*4/*128"], "Call_on_list": true, "Not_described": 0} call: [(True, [])]
+    mix 0: False
+K8 tokens of *1_*27: ['g.42126938C>T']
+K8 called once : {"Status": "several_fit", "Pairs_tested": 21528, "Pairs_fit": 11, "Fit_before_caller_sites": 95, "Fits": ["*1/*27", "*27/*62", "*27/*75", "*27/*96", "*27/*97", "*27/*110", "*27/*112", "*27/*113", "*27/*124", "*27/*137", "*27/*169"], "Call_on_list": true, "Not_described": 1}
+K8 called never: {"Status": "several_fit", "Pairs_tested": 21528, "Pairs_fit": 56, "Fit_before_caller_sites": 95, "Fits": ["*1/*1", "*1/*62", "*1/*75", "*1/*96", "*1/*97", "*1/*110", "*1/*112", "*1/*113", "*1/*124", "*1/*137", "*1/*169", "*62/*75", "*62/*96", "*62/*97", "*62/*110", "*62/*112", "*62/*113", "*62/*124", "*62/*137", "*62/*169", "*75/*96", "*75/*97", "*75/*110", "*75/*112", "*75/*113", "*75/*124", "*75/*137", "*75/*169", "*96/*97", "*96/*110", "*96/*112", "*96/*113", "*96/*124", "*96/*137", "*96/*169", "*97/*110", "*97/*112", "*97/*113", "*97/*124", "*97/*137", "*97/*169", "*110/*112", "*110/*113", "*110/*124", "*110/*137", "*110/*169", "*112/*113", "*112/*124", "*112/*137", "*112/*169", "*113/*124", "*113/*137", "*113/*169", "*124/*137", "*124/*169", "*137/*169"], "Call_on_list": true, "Not_described": 46}
+K8 step off    : {"Status": "several_fit", "Pairs_tested": 21528, "Pairs_fit": 95, "Fit_before_caller_sites": 95, "Fits": ["*1/*1", "*1/*27", "*1/*62", "*1/*75", "*1/*96", "*1/*97", "*1/*110", "*1/*112", "*1/*113", "*1/*124", "*1/*127", "*1/*137", "*1/*139", "*1/*169", "*27/*27", "*27/*62", "*27/*75", "*27/*96", "*27/*97", "*27/*110", "*27/*112", "*27/*113", "*27/*124", "*27/*127", "*27/*137", "*27/*139", "*27/*169", "*62/*75", "*62/*96", "*62/*97", "*62/*110", "*62/*112", "*62/*113", "*62/*124", "*62/*127", "*62/*137", "*62/*139", "*62/*169", "*75/*96", "*75/*97", "*75/*110", "*75/*112", "*75/*113", "*75/*124", "*75/*127", "*75/*137", "*75/*139", "*75/*169", "*96/*97", "*96/*110", "*96/*112", "*96/*113", "*96/*124", "*96/*127", "*96/*137", "*96/*139", "*96/*169", "*97/*110", "*97/*112", "*97/*113", "*97/*124", "*97/*127", "*97/*137", "*97/*139", "*97/*169", "*110/*112", "*110/*113", "*110/*124", "*110/*127", "*110/*137", "*110/*139", "*110/*169", "*112/*113", "*112/*124", "*112/*127", "*112/*137", "*112/*139", "*112/*169", "*113/*124", "*113/*127", "*113/*137", "*113/*139", "*113/*169", "*124/*127", "*124/*137", "*124/*139", "*124/*169", "*127/*127", "*127/*137", "*127/*139", "*127/*169", "*137/*139", "*137/*169", "*139/*139", "*139/*169"], "Call_on_list": true, "Not_described": 85}
+K8 call *1/*27 but the caller counted 0: {"Status": "several_fit", "Pairs_tested": 21528, "Pairs_fit": 56, "Fit_before_caller_sites": 95, "Fits": ["*1/*1", "*1/*62", "*1/*75", "*1/*96", "*1/*97", "*1/*110", "*1/*112", "*1/*113", "*1/*124", "*1/*137", "*1/*169", "*62/*75", "*62/*96", "*62/*97", "*62/*110", "*62/*112", "*62/*113", "*62/*124", "*62/*137", "*62/*169", "*75/*96", "*75/*97", "*75/*110", "*75/*112", "*75/*113", "*75/*124", "*75/*137", "*75/*169", "*96/*97", "*96/*110", "*96/*112", "*96/*113", "*96/*124", "*96/*137", "*96/*169", "*97/*110", "*97/*112", "*97/*113", "*97/*124", "*97/*137", "*97/*169", "*110/*112", "*110/*113", "*110/*124", "*110/*137", "*110/*169", "*112/*113", "*112/*124", "*112/*137", "*112/*169", "*113/*124", "*113/*137", "*113/*169", "*124/*137", "*124/*169", "*137/*169"], "Call_on_list": false, "Not_described": 46} [{'Diplotype': '*1/*27', 'In_table': True, 'On_list': False, 'Fails_at': [], 'Fails_at_caller_sites': [{'Site': 'g.42126938C>T', 'Raw': None, 'Copies': 1, 'Called': 0}]}]
+K9 *1_*32 exact: {"Status": "several_fit", "Pairs_tested": 21528, "Pairs_fit": 14, "Fit_before_caller_sites": 51, "Fits": ["*1/*32", "*27/*41", "*27/*138", "*32/*62", "*32/*75", "*32/*96", "*32/*97", "*32/*110", "*32/*112", "*32/*113", "*32/*124", "*32/*137", "*32/*169", "*119/*162"], "Call_on_list": true, "Not_described": 4}
+   same-variant groups: [{'Diplotypes': ['*1/*32', '*27/*41', '*119/*162'], 'Printed_by_caller': ['*1/*32'], 'Chosen_by': 'not_recorded'}]
+   described: [('*1/*32', True, [], ''), ('*27/*41', False, [], 'same_variants'), ('*27/*138', False, [('g.42126647C>T', 0, 40, [1], [0], 0)], ''), ('*32/*62', False, [('g.42126747G>A', 0, 40, [1], [0], 0)], ''), ('*32/*75', False, [('g.42126746C>T', 0, 40, [1], [0], 0)], ''), ('*32/*96', False, [('g.42126896G>A', 0, 40, [1], [0], 0)], ''), ('*32/*97', False, [('g.42126697G>T', 0, 40, [1], [0], 0)], ''), ('*32/*110', False, [('g.42126735C>T', 0, 40, [1], [0], 0)], ''), ('*32/*112', False, [('g.42126605G>A', 0, 40, [1], [0], 0)], ''), ('*32/*113', False, [('g.42126752C>T', 0, 40, [1], [0], 0)], '')]
+K9 both printed: [(['*1/*32', '*27/*41', '*119/*162'], ['*1/*32', '*27/*41'])] call on list True
+
+== scope
+cn3: ['total_cn', 'cnv_group']
+exon9gc: ['exon9gc_called']
+no call: ['total_cn', 'cnv_group', 'spacer_cn', 'consensus_missing', 'genotype', 'variants_called_missing', 'no_counts']
+unreadable: ['counts_unreadable: g.42128071C>G']
+every site half: {"Status": "none_fits", "Pairs_tested": 21528, "Pairs_fit": 0, "Fit_before_caller_sites": 0, "Fits": [], "Call_on_list": false, "Not_described": 0} fails_at sites of the call: 157
+*1_*1 exact: {"Status": "several_fit", "Pairs_tested": 21528, "Pairs_fit": 56, "Fit_before_caller_sites": 95, "Fits": ["*1/*1", "*1/*62", "*1/*75", "*1/*96", "*1/*97", "*1/*110", "*1/*112", "*1/*113", "*1/*124", "*1/*137", "*1/*169", "*62/*75", "*62/*96", "*62/*97", "*62/*110", "*62/*112", "*62/*113", "*62/*124", "*62/*137", "*62/*169", "*75/*96", "*75/*97", "*75/*110", "*75/*112", "*75/*113", "*75/*124", "*75/*137", "*75/*169", "*96/*97", "*96/*110", "*96/*112", "*96/*113", "*96/*124", "*96/*137", "*96/*169", "*97/*110", "*97/*112", "*97/*113", "*97/*124", "*97/*137", "*97/*169", "*110/*112", "*110/*113", "*110/*124", "*110/*137", "*110/*169", "*112/*113", "*112/*124", "*112/*137", "*112/*169", "*113/*124", "*113/*137", "*113/*169", "*124/*137", "*124/*169", "*137/*169"], "Call_on_list": true, "Not_described": 46}
