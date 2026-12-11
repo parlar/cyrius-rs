@@ -38,7 +38,8 @@ def exact(pair, depth=40):
 
 
 def close(got, want):
-    return abs(got - want) <= 1e-12 + 1e-9 * want
+    # Relative at every size: with an absolute part, 0.0 would pass for a tiny expected fit.
+    return abs(got - want) <= 1e-9 * abs(want)
 
 
 def test_table_sizes():
@@ -80,7 +81,7 @@ def test_c2_is_described_as_the_design_page_sketches_it():
     assert len(d) == 1 and (d[0]["Site"], d[0]["Copies"], d[0]["Copies_call"]) == (S100, [1], [2])
     assert call["Differs_from_call"] == [] and "Separation" not in other and "Separation" not in call
     assert b["In_words"] == ("2 diplotypes fit. Today's call *4/*65 is on the list. "
-                             "Only g.42130692G>A separates *2/*4 from it: 22 alt / 4 ref.")
+                             "The one site where *2/*4 is certain to differ from it is g.42130692G>A: 22 alt / 4 ref.")
 
 
 def test_none_fits_shows_where_the_call_fails_and_suggests_nothing():
@@ -163,6 +164,8 @@ def test_scope_and_unreadable_counts():
     c, toks = exact(("*1", "*2"))
     assert M.block(record(c, toks, "*1/*2x2", Total_CN=5, CNV_group="cn3"))["Reason"] == ["total_cn", "cnv_group"]
     assert M.block(record(c, toks + ["exon9gc"], "*1/*4.013"))["Reason"] == ["exon9gc_called"]
+    assert M.block(record(c, toks, "*1/*2", CNV_consensus="2,2,2,2,3"))["Reason"] == ["consensus_not_2"]
+    assert M.block(record(c, toks, "*1/*2", Exon9_CN=3))["Reason"] == ["exon9_cn"]
     none = record(None, None, None, Total_CN=None, CNV_group=None, Spacer_CN=None, CNV_consensus=None, Exon9_CN=None)
     assert M.block(none)["Reason"] == ["total_cn", "cnv_group", "spacer_cn", "consensus_missing", "genotype",
                                        "variants_called_missing", "no_counts"]
@@ -231,7 +234,9 @@ def test_depth_decides_how_long_the_list_is():
 
 def test_the_tail_sums_both_tails():
     # A tiny upper tail is a small number, not zero (the page's own tail, 1 minus the lower, gives 0.0 here).
+    # `close` is relative, so a tail that came out as 0.0 fails this line.
     assert close(M.tail(40, 0, 0, 2), 2.2311665907887433e-23) and float(M.page.tail(40, 0, 0, 2)) == 0.0
+    assert not close(0.0, 2.2311665907887433e-23) and close(0.0, 0.0)
     # Where the page's tail is not tiny the two agree.
     for alt, ref, k, n in ((22, 4, 1, 2), (22, 4, 2, 2), (0, 46, 1, 2), (64, 306, 1, 2), (3, 27, 1, 4), (20, 20, 1, 2)):
         assert lm.tied(M.tail(alt, ref, k, n), float(M.page.tail(alt, ref, k, n))), (alt, ref, k, n)
@@ -249,6 +254,26 @@ def test_near_ties_go_to_the_earlier_site():
         b = M.block(record(dict(c, **{S2851: first, S100: second}), toks, "*2/*4"))
         w = [d for d in b["Described"] if d["Is_call"]][0]["Weakest_site"]
         assert (w["Site"], w["Raw"], w["Copies"]) == (S2851, first, 1) and close(w["Fit"][1], 0.2647350357148512)
+
+
+def test_the_cut_off_looks_at_the_smallest_fit_in_either_order_of_the_sites():
+    # Mirror counts give two fits that are tied and not equal. The tie rule picks the site that is shown.
+    # It must not decide whether the pair fits: the smallest fit itself meets the cut-off.
+    fit = {"26,14": M.tail(26, 14, 1, 2), "14,26": M.tail(14, 26, 1, 2)}
+    lower = min(fit, key=fit.get)
+    lo, hi = sorted(fit.values())
+    # If this line fails, the two sums came out equal on this machine. Then this test cannot tell the two
+    # rules apart here. It does not mean that the cut-off rule is broken.
+    assert lo < hi and lm.tied(lo, hi) and lm.tied(hi, lo)
+    c, toks = exact(("*2", "*4"))
+    for first, second in (("26,14", "14,26"), ("14,26", "26,14")):       # the two sites change places
+        rec = record(dict(c, **{S2851: first, S100: second}), toks, "*2/*4")
+        # A cut-off at the higher of the two fits: the pair's smallest fit is below it, in either order.
+        entry = lm.Model(REPO, level=hi).block(rec)["Call"][0]
+        assert entry["On_list"] is False, (first, second)
+        assert [r["Site"] for r in entry["Fails_at"]] == [S2851 if first == lower else S100]
+        # A cut-off at the lower of the two: the pair fits, in either order.
+        assert lm.Model(REPO, level=lo).block(rec)["Call"][0]["On_list"] is True, (first, second)
 
 
 # Two made-up tables for the choice between two table pairs of one diplotype. R1 stands before R2 in the site
@@ -304,9 +329,86 @@ def test_a_site_without_reads_is_not_called_the_separator():
     d = b["Described"][0]["Differs_from_call"]
     assert [(r["Site"], r["Alt"], r["Ref"], r["Copies"], r["Copies_call"]) for r in d] == [(S100, 0, 0, [1], [2])]
     assert b["In_words"] == ("2 diplotypes fit. Today's call *4/*65 is on the list. "
-                             "*2/*4 differs from it only at g.42130692G>A, which has no reads.")
+                             "The one site where *2/*4 is certain to differ from it is g.42130692G>A, which has no reads.")
     # The same is said in the entry itself, however many fit.
-    assert b["Described"][0]["Separation"] == "no_reads_where_they_differ" and "Separation" not in b["Described"][1]
+    assert b["Described"][0]["Separation"] == "no_reads_at_listed_sites" and "Separation" not in b["Described"][1]
+
+
+def test_a_difference_that_depends_on_the_sub_allele_is_not_listed_and_not_denied():
+    # `*2` and `*2.002` are two rows of one main allele: one carries A, the other B. So today's call `*2/*3` is
+    # (A, B) = (1, 0) or (0, 1), and `*3/*4` is (0, 0): the two differ at A or at B, whichever row the call is.
+    # Neither site is listed, because at each the call's set {0, 1} holds the other's 0. Only U is certain.
+    A, B, U, D = S2851, S100, S1847, S4181
+    table = {"*2": [A, D], "*2.002": [B, D], "*3": [], "*4": [U, D]}
+
+    def other_of(u_count):
+        b = M.block(record(flat(30, {A: "5,25", B: "5,25", U: u_count, D: "15,15"}), [], "*2/*3"), star=table)
+        assert (b["Fits"], b["Pairs_fit"], b["Call_on_list"]) == (["*2/*3", "*3/*4"], 3, True)
+        call, other = b["Described"]
+        assert (call["Is_call"], other["Is_call"], other["Diplotype"]) == (True, False, "*3/*4")
+        assert [(r["Site"], r["Copies"], r["Copies_call"]) for r in other["Differs_from_call"]] == [(U, [1], [0])]
+        return b, other
+    # U has no read. A and B have reads. The block says what it knows: the one certain site has no reads.
+    # It does not say that the two differ only there.
+    b, other = other_of("0,0")
+    assert other["Separation"] == "no_reads_at_listed_sites"
+    assert b["In_words"] == ("2 diplotypes fit. Today's call *2/*3 is on the list. "
+                             "The one site where *3/*4 is certain to differ from it is g.42128945C>T, which has no reads.")
+    assert "only" not in b["In_words"].split("list. ")[1].lower()
+    # U has reads that fit both counts. Same wording, with the counts.
+    b, other = other_of("5,25")
+    assert "Separation" not in other
+    assert b["In_words"] == ("2 diplotypes fit. Today's call *2/*3 is on the list. "
+                             "The one site where *3/*4 is certain to differ from it is g.42128945C>T: 5 alt / 25 ref.")
+    # The other way round: today's call is `*3/*4`. `*2/*3` has 0 or 1 copy at A and at B, the call has 0 at
+    # both. The sets share the 0, so neither site is listed: a site is listed only when they share no value.
+    b = M.block(record(flat(30, {A: "5,25", B: "5,25", U: "5,25", D: "15,15"}), [], "*3/*4"), star=table)
+    other = [d for d in b["Described"] if not d["Is_call"]]
+    assert [d["Diplotype"] for d in other] == ["*2/*3"]
+    assert [(r["Site"], r["Copies"], r["Copies_call"]) for r in other[0]["Differs_from_call"]] == [(U, [0], [1])]
+
+
+def test_no_reads_means_no_read_at_every_listed_site():
+    A, B = S2851, S100
+    # One listed site, with reads and no alt read. It is a site with reads: no `Separation`, and the sentence
+    # gives the counts.
+    b = M.block(record(flat(30, {A: "0,6"}), [], "*1/*2"), star={"*1": [], "*2": [A]})
+    assert (b["Fits"], b["Call_on_list"]) == (["*1/*1", "*1/*2"], True)
+    other = b["Described"][0]
+    assert [(r["Site"], r["Alt"], r["Ref"], r["Copies"], r["Copies_call"]) for r in other["Differs_from_call"]] == [(A, 0, 6, [0], [1])]
+    assert "Separation" not in other
+    assert b["In_words"] == ("2 diplotypes fit. Today's call *1/*2 is on the list. "
+                             "The one site where *1/*1 is certain to differ from it is g.42127941G>A: 0 alt / 6 ref.")
+    # Two listed sites, one without reads and one with. Not every listed site is without reads, so there is
+    # no `Separation`. And there is not one site to name, so there is no last sentence.
+    b = M.block(record(flat(30, {A: "0,0", B: "0,6"}), [], "*1/*2"), star={"*1": [], "*2": [A, B]})
+    assert (b["Fits"], b["Call_on_list"]) == (["*1/*1", "*1/*2"], True)
+    other = b["Described"][0]
+    assert [(r["Site"], r["Alt"] + r["Ref"]) for r in other["Differs_from_call"]] == [(A, 0), (B, 6)]
+    assert "Separation" not in other
+    assert b["In_words"] == "2 diplotypes fit. Today's call *1/*2 is on the list."
+
+
+def test_a_call_with_two_options_is_compared_with_both_together():
+    # Today's call is `*1/*2;*1/*3`: one copy at A (first option) or one copy at B (second). The call's set of
+    # copy counts at a site is the union over its options: {0, 1} at A and at B.
+    A, B = S2851, S100
+    b = M.block(record(flat(30, {A: "1,3", B: "1,3"}), [], "*1/*2;*1/*3"), star={"*1": [], "*2": [A], "*3": [B]})
+    assert b["Fits"] == ["*1/*1", "*1/*2", "*1/*3", "*2/*2", "*2/*3", "*3/*3"] and b["Call_on_list"] is True
+    assert b["Pairs_fit"] == 6                            # one table pair per diplotype: no sub-allele is in play
+    by_name = {d["Diplotype"]: d for d in b["Described"]}
+    assert [d["Diplotype"] for d in b["Described"] if d["Is_call"]] == ["*1/*2", "*1/*3"]
+    # `*2/*2` has two copies at A, the call 0 or 1: certain to differ at A, whichever option is the real one.
+    for name, site in (("*2/*2", A), ("*3/*3", B)):
+        d = by_name[name]
+        assert [(r["Site"], r["Copies"], r["Copies_call"]) for r in d["Differs_from_call"]] == [(site, [2], [0, 1])]
+        assert "Separation" not in d
+    # `*1/*1` differs from the first option at A and from the second at B. So it does differ from the call,
+    # but at no one site for certain: nothing is listed, and the entry says `no_single_site`.
+    for name in ("*1/*1", "*2/*3"):
+        assert by_name[name]["Differs_from_call"] == [] and by_name[name]["Separation"] == "no_single_site"
+    assert b["Same_variants"] == []
+    assert b["In_words"] == "6 diplotypes fit. Today's call *1/*2;*1/*3 is on the list."
 
 
 def test_a_masked_site_says_so():

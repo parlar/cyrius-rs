@@ -1,0 +1,27 @@
+every 359th table pair, depth 40
+  samples	60
+  call_on_list	60
+  others	260
+  several	0
+  unlisted	0
+  bare	0
+  samples_with_unlisted	0
+  shortest and longest list	1	89
+28 pairs of seven common alleles, depth 25
+  samples	28
+  call_on_list	28
+  others	149
+  several	0
+  unlisted	0
+  bare	0
+  samples_with_unlisted	0
+  shortest and longest list	1	56
+28 pairs of seven common alleles, depth 15
+  samples	28
+  call_on_list	28
+  others	186024
+  several	180440
+  unlisted	40690
+  bare	11
+  samples_with_unlisted	28
+  shortest and longest list	161	8875

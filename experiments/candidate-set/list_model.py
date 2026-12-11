@@ -86,7 +86,8 @@ def order_key(key):
 def tied(x, ref):
     """Two fits count as the same number when they differ by float noise only. The tolerance is relative at
     every size of fit: with an absolute part, two tiny fits that are far apart (1e-14 and 1e-20) would count
-    as tied, and the call's failing pair would be picked by table order (review of 2026-12-11)."""
+    as tied, and the call's failing pair would be picked by table order (review of 2026-12-11).
+    The rule only picks which site or pair is shown. It never decides whether a pair fits."""
     return abs(x - ref) <= 1e-9 * abs(ref)
 
 
@@ -130,11 +131,14 @@ def in_words(b, genotype):
     if b["Status"] == "several_fit" and n == 2 and b["Call_on_list"]:
         other = [d for d in b["Described"] if not d["Is_call"]]
         if len(other) == 1 and other[0]["Differs_from_call"] and len(other[0]["Differs_from_call"]) == 1:
+            # `Differs_from_call` holds the sites where the two differ whatever their sub-alleles. They may
+            # differ at more sites, depending on the sub-allele, so the sentence does not say "only".
             r = other[0]["Differs_from_call"][0]
+            s += f" The one site where {other[0]['Diplotype']} is certain to differ from it is {r['Site']}"
             if r["Alt"] + r["Ref"] > 0:
-                s += f" Only {r['Site']} separates {other[0]['Diplotype']} from it: {r['Alt']} alt / {r['Ref']} ref."
-            else:                                         # no read there: nothing separates the two
-                s += f" {other[0]['Diplotype']} differs from it only at {r['Site']}, which has no reads."
+                s += f": {r['Alt']} alt / {r['Ref']} ref."
+            else:
+                s += ", which has no reads."
     return s
 
 
@@ -258,9 +262,12 @@ class Model:
                     for t in star[al]:
                         if t in idx:
                             kvec[idx[t]] += 1
+                # The pair's worst fit is its smallest fit, bit for bit: that number meets the cut-off. The tie
+                # rule only picks the site that is shown for it. (With the shown site's own fit at the cut-off,
+                # the order of the site file could decide whether a pair fits: review of 2026-12-11, round 3.)
                 low = min(tails[s][kvec[s]] for s in judged)
-                worst = next((tails[s][kvec[s]], s) for s in judged if tied(tails[s][kvec[s]], low))
-                fits_panel = worst[0] >= self.level
+                worst = (low, next(s for s in judged if tied(tails[s][kvec[s]], low)))
+                fits_panel = low >= self.level
                 cs = {t: star[a].count(t) + star[b].count(t) for t in CALLER_SITES}
                 fits_caller = (not caller_sites) or cs == called
                 key = genotype_key(f"{a}_{b}")
@@ -282,7 +289,7 @@ class Model:
             r.update(extra)
             return r
 
-        def best_of(cands):                               # highest worst fit; tied ones keep the first
+        def best_of(cands):                               # highest worst fit; tied ones keep the first (shown only)
             high = max(c[2][0] for c in cands)
             return next(c for c in cands if tied(c[2][0], high))
 
@@ -346,7 +353,9 @@ class Model:
                     shared = any(genotype_name(k) in g["Diplotypes"] and g["Printed_by_caller"] for g in same_groups)
                     d["Separation"] = "same_variants" if shared else "no_single_site"
                 elif all(r["Alt"] + r["Ref"] == 0 for r in d["Differs_from_call"]):
-                    d["Separation"] = "no_reads_where_they_differ"   # the table differs; no read can tell
+                    # Every listed site is without a read. It does not say more: the two can also differ at
+                    # a site with reads, when which of them carries what depends on the sub-allele.
+                    d["Separation"] = "no_reads_at_listed_sites"
             described.append(d)
 
         out = {

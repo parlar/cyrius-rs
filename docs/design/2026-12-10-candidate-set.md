@@ -8,15 +8,20 @@ Draft 2, the page the owner saw, was not checked again. This page is draft 2 wit
 section 11 added.
 
 **Note of 2026-12-11.** The build plan (`docs/superpowers/plans/2026-12-11-diplotype-list.md`, section
-"Revision 2") changes four statements of this page, after two reviews. Where the two differ, the plan decides.
-The text below is left as it was agreed.
+"What Revisions 2 and 3 change in the design page") changes five statements of this page, after three reviews.
+Where the two differ, the plan decides. The text below is left as it was agreed.
 
 - Sections 4 and 8, "the step that chose it" per group: the step is shown once, for the call as a whole.
-- Section 6, taking the read-pair sites from the caller "should bring them to `one_fits`": it does, and then
-  the one that is left rests on the caller's counts at those sites. The block says so.
+- Section 6, taking the read-pair sites from the caller "should bring them to `one_fits`": how many samples
+  that brings to `one_fits` is still a prediction, not run (the plan's Task 8). What the plan adds is what
+  the block reports then: when the read-pair step leaves one diplotype, that one rests on the caller's counts
+  at those sites, and the block says so.
 - Section 7, the cut-off's "1 in 100": it covers the panel sites only, not the read-pair step.
 - Section 4, "compared with today's call, when it is on the list": for a call with several `;` options, one
   option on the list is enough.
+- Section 4, the sketch's sentence "Only 100C>T separates them": the sentence names the one site where the
+  other diplotype is certain to differ from the call. It does not say "only": two diplotypes can also differ
+  at a site in a way that depends on the sub-allele, and such a site is not listed.
 
 ## 1. The job
 
