@@ -766,14 +766,20 @@ fn the_diplotype_list_of_a_sample_without_a_call_is_no_list() {
 }
 
 const DIPLOTYPE_LIST: &str = r#"{
- "Status": "several_fit",
+ "Status": "one_fits",
  "Note": "exploratory; reads lost in mapping are not in the model; the caller's counts at the three read-pair sites are taken as they are; this is not a PASS; a fit is not the chance that a diplotype is right; the order of the list means nothing",
  "Shape": "two_copies",
  "Cut_off": 6.289308176100629e-05,
  "Model": {"Misread": 0.0004, "Spread": 0.023, "Mixed_in_max": 0.03},
  "Pairs_tested": 21528,
- "Pairs_fit": 10,
- "Fits": ["*1/*1", "*1/*27", "*1/*127", "*1/*139", "*27/*27", "*27/*127", "*27/*139", "*127/*127", "*127/*139", "*139/*139"],
+ "Pairs_fit": 1,
+ "Fit_before_caller_sites": 10,
+ "Fits": ["*1/*1"],
+ "Caller_sites": {
+  "g.42126938C>T": {"Raw": "50,50", "Called": 0},
+  "g.42127526C>T": {"Raw": "0,50", "Called": 0},
+  "g.42127556T>C": {"Raw": "0,50", "Called": 0}
+ },
  "Sites_judged": 159,
  "Sites_no_reads": [],
  "No_counts": ["exon9gc"]

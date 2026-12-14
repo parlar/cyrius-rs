@@ -58,6 +58,8 @@ struct Site {
 struct Walk {
     pairs_tested: u64,
     pairs_fit: u64,
+    /// The diplotype keys (main alleles, sorted) of the pairs that fit the panel sites alone.
+    before: std::collections::BTreeSet<Vec<String>>,
     /// The diplotype keys (main alleles, sorted) of the fitting pairs.
     keys: std::collections::BTreeSet<Vec<String>>,
 }
@@ -126,7 +128,18 @@ pub fn block(facts: &CallFacts, tables: &Tables, settings: &Settings) -> serde_j
         .map(|a| variants_of(&tables.dstar[*a]).into_iter().filter_map(|t| site_of.get(t).copied()).collect())
         .collect();
 
-    let mut walk = Walk { pairs_tested: 0, pairs_fit: 0, keys: Default::default() };
+    // Per allele: how often each read-pair site stands in its row.
+    let caller_counts: Vec<[usize; 3]> = alleles
+        .iter()
+        .map(|a| {
+            let row = variants_of(&tables.dstar[*a]);
+            CALLER_SITES.map(|t| row.iter().filter(|v| **v == t).count())
+        })
+        .collect();
+    let called: [usize; 3] = CALLER_SITES
+        .map(|t| facts.variants_called.map_or(0, |v| v.iter().filter(|x| x.as_str() == t).count()));
+
+    let mut walk = Walk { pairs_tested: 0, pairs_fit: 0, before: Default::default(), keys: Default::default() };
     let mut copies = vec![0usize; sites.len()];
     for i in 0..alleles.len() {
         for j in i..alleles.len() {
@@ -138,8 +151,14 @@ pub fn block(facts: &CallFacts, tables: &Tables, settings: &Settings) -> serde_j
             // The pair's worst fit is its smallest fit, bit for bit: that number meets the cut-off.
             let low = judged.iter().map(|&s| tails[s][copies[s]]).fold(f64::INFINITY, f64::min);
             if low >= m.level {
-                walk.pairs_fit += 1;
-                walk.keys.insert(copy_multiset(&format!("{}_{}", alleles[i], alleles[j])));
+                let key = copy_multiset(&format!("{}_{}", alleles[i], alleles[j]));
+                let fits_caller = !settings.caller_sites
+                    || (0..3).all(|c| caller_counts[i][c] + caller_counts[j][c] == called[c]);
+                walk.before.insert(key.clone());
+                if fits_caller {
+                    walk.pairs_fit += 1;
+                    walk.keys.insert(key);
+                }
             }
         }
     }
@@ -160,7 +179,13 @@ pub fn block(facts: &CallFacts, tables: &Tables, settings: &Settings) -> serde_j
     out.insert("Model".into(), serde_json::json!({"Misread": m.eps, "Spread": m.rho, "Mixed_in_max": m.mix}));
     out.insert("Pairs_tested".into(), walk.pairs_tested.into());
     out.insert("Pairs_fit".into(), walk.pairs_fit.into());
+    out.insert("Fit_before_caller_sites".into(), walk.before.len().into());
     out.insert("Fits".into(), fits.into());
+    let mut caller_sites = serde_json::Map::new();
+    for (c, t) in CALLER_SITES.iter().enumerate() {
+        caller_sites.insert(t.to_string(), serde_json::json!({"Raw": raw.get(*t), "Called": called[c]}));
+    }
+    out.insert("Caller_sites".into(), caller_sites.into());
     out.insert("Sites_judged".into(), judged.len().into());
     let no_reads: Vec<&str> = sites.iter().filter(|s| s.alt + s.reference == 0).map(|s| s.name.as_str()).collect();
     out.insert("Sites_no_reads".into(), no_reads.into());
@@ -510,5 +535,78 @@ mod tests {
             [("a".to_string(), "strand_bias_all".to_string()), ("b".to_string(), "noisy_var_strand_filter".to_string())]
         );
         assert!(masked_sites(&sites, &[], &[], &[]).is_empty());
+    }
+
+    /// `*27` carries only g.42126938C>T, a read-pair site. The list follows the caller's count there.
+    #[test]
+    fn the_read_pair_sites_follow_the_callers_count() {
+        let table = full_table();
+        let (raw, tokens) = exact(&table, "*1", "*27", 40);
+        assert_eq!(tokens, ["g.42126938C>T"]);
+        let none: Vec<String> = Vec::new();
+
+        let once = run(&table, &facts("*1/*27", &tokens, &raw));
+        assert_eq!(
+            names(&once["Fits"]),
+            ["*1/*27", "*27/*62", "*27/*75", "*27/*96", "*27/*97", "*27/*110", "*27/*112", "*27/*113", "*27/*124", "*27/*137", "*27/*169"]
+        );
+        assert_eq!(once["Pairs_fit"], 11);
+        assert_eq!(once["Fit_before_caller_sites"], 95);
+
+        let never = run(&table, &facts("*1/*1", &none, &raw));
+        assert_eq!(never["Fits"].as_array().unwrap().len(), 56);
+        assert_eq!(never["Fits"][0], "*1/*1");
+        assert_eq!(never["Fit_before_caller_sites"], 95);
+        assert!(!names(&never["Fits"]).iter().any(|n| n.contains("*27")));
+
+        let off = run_with(&table, &facts("*1/*1", &none, &raw), &PANEL_ONLY);
+        assert_eq!(off["Fits"].as_array().unwrap().len(), 95);
+        assert_eq!(off["Pairs_fit"], 95);
+    }
+
+    #[test]
+    fn the_read_pair_sites_are_shown_with_their_raw_counts() {
+        let table = full_table();
+        let (mut raw, tokens) = exact(&table, "*1", "*27", 40);
+        raw.insert("g.42126938C>T".to_string(), "22,18".to_string());
+        raw.insert("g.42127526C>T".to_string(), "0,40".to_string());
+        let b = run(&table, &facts("*1/*27", &tokens, &raw));
+        assert_eq!(
+            b["Caller_sites"],
+            serde_json::json!({
+                "g.42126938C>T": {"Raw": "22,18", "Called": 1},
+                "g.42127526C>T": {"Raw": "0,40", "Called": 0},
+                "g.42127556T>C": {"Raw": null, "Called": 0}
+            })
+        );
+    }
+
+    #[test]
+    fn the_exact_pair_with_the_step_on() {
+        let table = full_table();
+        let (raw, tokens) = exact(&table, "*2", "*4", 40);
+        let b = run(&table, &facts("*2/*4", &tokens, &raw));
+        assert_eq!(names(&b["Fits"]), ["*2/*4", "*4/*11", "*4/*31", "*4/*55", "*4/*85", "*4/*98", "*4/*125", "*4/*128"]);
+        assert_eq!(b["Pairs_fit"], 10);
+        assert_eq!(b["Fit_before_caller_sites"], 9);
+    }
+
+    /// A variant on both copies: the pair needs the caller's count of two. `*27/*27` carries g.42126938C>T twice.
+    #[test]
+    fn a_read_pair_variant_on_both_copies_needs_the_callers_count_of_two() {
+        let table = full_table();
+        let (raw, tokens) = exact(&table, "*27", "*27", 40);
+        assert_eq!(tokens, ["g.42126938C>T", "g.42126938C>T"]);
+        let twice = run(&table, &facts("*27/*27", &tokens, &raw));
+        assert_eq!(names(&twice["Fits"]), ["*27/*27"]);
+        assert_eq!(twice["Pairs_fit"], 1);
+        assert_eq!(twice["Fit_before_caller_sites"], 95);
+        let once = run(&table, &facts("*27/*27", &tokens[..1], &raw));
+        assert_eq!(once["Fits"].as_array().unwrap().len(), 11);
+        assert_eq!(once["Fits"][0], "*1/*27");
+        assert!(!names(&once["Fits"]).contains(&"*27/*27".to_string()));
+        let off = run_with(&table, &facts("*27/*27", &tokens[..1], &raw), &PANEL_ONLY);
+        assert_eq!(off["Fits"].as_array().unwrap().len(), 95);
+        assert!(names(&off["Fits"]).contains(&"*27/*27".to_string()));
     }
 }
