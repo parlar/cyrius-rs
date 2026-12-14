@@ -83,6 +83,11 @@ back to the owner. The question goes to the owner in the hand-over of this revis
 stated, or compare table pair by table pair and option by option. This text keeps S5 as it is, with its
 limit stated and measured (Limits).
 
+**Owner, 2026-12-14:** Revision 3 approved as written. On S5 the owner chose A: keep the per-site comparison
+with its limit stated. The build runs with helper agents, one task at a time. From this date the session runs
+as Claude Opus 5.5, so commits end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` in place of
+the line written in the commands below.
+
 ## What Revisions 2 and 3 change in the design page
 
 Five statements of the page no longer hold as written:
