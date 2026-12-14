@@ -1,0 +1,54 @@
+K1 good: several_fit, 8 names, Call_on_list true, names = Task 4's 8: True -> ok
+K1 broken: alt and ref swapped at every entry: none_fits, 0 names, Call_on_list false -> ok
+K2 good: g.42128071C>G = 40,0: none_fits, 0 names, Call_on_list false, call Fails_at ['g.42128071C>G'] -> ok
+K2 broken: g.42128071C>G = 40,0 with --level 0: several_fit, 13041 names, Call_on_list true -> ok
+K3 good: g.42128071C>G = 14,26: none_fits, 0 names, Call_on_list false, call Fails_at ['g.42128071C>G'] -> ok
+K3 broken: g.42128071C>G = 14,26 with --rho 0.03: several_fit, 8 names, Call_on_list true -> ok
+K4 good: exit 0, stdout ['s\tseveral_fit\tagree'], stderr empty -> ok
+K4 broken 1: last name dropped from Fits: exit 1, stderr empty, named line 's\tseveral_fit\tDIFFERS: Fits' -> ok
+K4 broken 2: Described[0].Weakest_site Fit[Copies] times 0.999 (Copies 2): exit 1, stderr empty, named line 's\tseveral_fit\tDIFFERS: Described[0].Weakest_site.Fit[2]' -> ok
+K4 broken 3: Described[0].Weakest_site Fit[0] set to 0 (was 2.23e-23): exit 1, stderr empty, named line 's\tseveral_fit\tDIFFERS: Described[0].Weakest_site.Fit[0]' -> ok
+K4 broken 4: a key Frequency added: exit 1, stderr empty, named line "s\tINVARIANT\tI9: the block has keys ['Status', 'Note', 'In_words', 'Shape', 'Cut_off', 'Model', 'Pairs_tested', 'Pairs_fit', 'Fit_before_caller_sites', 'Fits', 'Call_on_list', 'Call', 'Call_narrowed_by', 'Described', 'Not_described', 'Phenotype_of_listed', 'Same_variants', 'Caller_sites', 'Sites_judged', 'Sites_no_reads', 'Sites_masked', 'No_counts', 'Frequency'], want ['Status', 'Note', 'In_words', 'Shape', 'Cut_off', 'Model', 'Pairs_tested', 'Pairs_fit', 'Fit_before_caller_sites', 'Fits', 'Call_on_list', 'Call', 'Call_narrowed_by', 'Described', 'Not_described', 'Phenotype_of_listed', 'Same_variants', 'Caller_sites', 'Sites_judged', 'Sites_no_reads', 'Sites_masked', 'No_counts']" -> ok
+K4 broken 5: Caller_sites g.42126938C>T Called raised by 1: exit 1, stderr empty, named line "s\tINVARIANT\tI12: Caller_sites.g.42126938C>T.Called is 1, the record's Variants_called holds it 0 times" -> ok
+K4 broken 6: Described[0].Weakest_site Masked set with Sites_masked empty: exit 1, stderr empty, named line "s\tINVARIANT\tI13: Described[0].Weakest_site.Masked is 'strand_bias_all', want None" -> ok
+K4 broken 7: the record without its Diplotype_list key: exit 1, stderr empty, named line 's\t-\tNO BLOCK' -> ok
+K5 good twice: 'twice: samples 1  differences 0', exit 0 -> ok
+K5 good flag: 'flag: samples 1  differences 0', exit 0 -> ok
+K5 good noflag: 'noflag: samples 1  differences 0', exit 0 -> ok
+K5 broken twice: one byte changed in the JSON of the copy: ['DIFFERS s: JSON'], exit 1 -> ok
+K5 broken twice: one byte changed in the TSV of the copy: ['DIFFERS s: TSV'], exit 1 -> ok
+K5 broken flag: Genotype changed in the flagged copy: ['DIFFERS s: Genotype'], exit 1 -> ok
+K5 broken flag: Filter changed in the flagged copy: ['DIFFERS s: Filter'], exit 1 -> ok
+K5 broken flag: the TSV changed by one byte: ['DIFFERS s: TSV'], exit 1 -> ok
+K5 broken flag: Diplotype_list moved to the end of the record: ['DIFFERS s: the JSON keys or their order'], exit 1 -> ok
+K5 broken flag: another Flags field flipped (het_check true): ['DIFFERS s: Flags'], exit 1 -> ok
+K5 broken flag: first two keys inside Variant_raw_count swapped in the flagged copy: ['DIFFERS s: the JSON bytes'], exit 1 -> ok
+K5 broken noflag: Genotype changed in the new copy: ['DIFFERS s: Genotype'], exit 1 -> ok
+K5 broken noflag: the TSV changed by one byte: ['DIFFERS s: TSV'], exit 1 -> ok
+K5 broken noflag: Flags.diplotype_list missing in the new copy: ['DIFFERS s: Flags'], exit 1 -> ok
+K5 broken noflag: Flags.diplotype_list true in the new copy: ['DIFFERS s: Flags'], exit 1 -> ok
+K5 broken noflag: another Flags field flipped (het_check true): ['DIFFERS s: Flags'], exit 1 -> ok
+K5 broken noflag: two keys of the record swapped (Total_CN, CNV_group): ['DIFFERS s: the JSON keys or their order'], exit 1 -> ok
+K5 broken noflag: first two keys inside Variant_raw_count swapped in the new copy: ['DIFFERS s: the JSON bytes'], exit 1 -> ok
+K5 broken noflag: "Total_CN":4 written as "Total_CN":4.0 in the new copy: ['DIFFERS s: the JSON bytes'], exit 1 -> ok
+K5 broken twice: two empty folders: 'twice: samples 0  differences 0', exit 1 -> ok
+K5 broken flag: two empty folders: 'flag: samples 0  differences 0', exit 1 -> ok
+K5 broken noflag: two empty folders: 'noflag: samples 0  differences 0', exit 1 -> ok
+K6 good: g.42128071C>G = 21,79: several_fit, 8 names, Call_on_list true -> ok
+K6 broken: g.42128071C>G = 21,79 with --mix 0: none_fits, 0 names, Call_on_list false -> ok
+K7 good: Total_CN 5, CNV_group cn3: no_list, reasons ['total_cn', 'cnv_group'] -> ok
+K7 broken: the same with --no-scope: several_fit, 8 names, Call_on_list true -> ok
+K8 good 1: *1+*27, called once, call *1/*27: 11 names, the first *1/*27 -> ok
+K8 good 2: *1+*27, Variants_called [], call *1/*1: 56 names, 0 holding *27 -> ok
+K8 good 3: *27+*27, called twice, call *27/*27: ['*27/*27'] -> ok
+K8 good 4: *27+*27, called once, call *27/*27: 11 names, *27/*27 among them: False, Call_on_list false, Fails_at_caller_sites [('g.42126938C>T', 2, 1)] -> ok
+K8 good 5: *1+*27, called three times: none_fits, Fit_before_caller_sites 95, call Fails_at [], In_words holds the words: True -> ok
+K8 broken 2: --no-caller-sites on Variants_called [], call *1/*1: 95 names -> ok
+K8 broken 4: --no-caller-sites on *27+*27 called once: 95 names, *27/*27 among them: True -> ok
+K8 broken 5: --no-caller-sites on *1+*27 called three times: 95 names, In_words holds the words: False -> ok
+K9 good 1: call *1/*32: groups [{'Diplotypes': ['*1/*32', '*27/*41', '*119/*162'], 'Printed_by_caller': ['*1/*32']}], Call_narrowed_by none_recorded -> ok
+K9 good 2: call *1/*32, Resolved_by resolver: Call_narrowed_by resolver -> ok
+K9 good 3: call *1/*32;*2/*4: Call_on_list false, *27/*41 Separation same_variants -> ok
+K9 broken: the same counts, call *2/*4: Printed_by_caller [[]], Call_on_list false, described with Separation [] -> ok
+K10 good: K2 record, g.42128071C>G masked: none_fits, Fails_at ['g.42128071C>G'], Masked strand_bias_all, Sites_masked [{'Site': 'g.42128071C>G', 'By': 'strand_bias_all'}] -> ok
+K10 broken: the same record without Masked_sites: none_fits, Fails_at ['g.42128071C>G'], Masked None, Sites_masked [] -> ok
