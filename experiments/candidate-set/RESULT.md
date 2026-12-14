@@ -91,7 +91,7 @@ No prediction missed.
 - All 63 are plain two-copy calls. On real data rule 8 and the block are checked for that shape only.
 - The list rests on the caller's counts at the three read-pair sites. Here that step decided in 49 of 63
   samples. No rate of a wrong count there is known.
-- The cut-off (about 1 in 100 two-copy samples lose the truth at the panel sites, if the model is right) is
+- The cut-off (at most about 1 in 100 two-copy samples lose the truth at the panel sites, if the model is right) is
   not proven by this look.
 - Reads lost in mapping are not in the model.
 - The second program shares the plan's reading of the design. Gate G4 catches coding faults, not a fault in
