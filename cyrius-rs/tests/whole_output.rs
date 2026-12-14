@@ -202,7 +202,13 @@ enum Kind {
     Cyp2d7BasesAtPsvRows,
     /// Broken on purpose: no `chr22` in the header, and no read on it.
     NoChr22,
+    /// One read carries the alt base of the noisy target site `g.42127473C>T`. One read is one strand, so
+    /// the caller's strand test at the noisy sites empties the alt count there.
+    OneAltReadAtANoisySite,
 }
+
+const NOISY_SITE: &str = "g.42127473C>T";
+const NOISY_SITE_POS: usize = 42_127_473; // 1-based
 
 struct Region {
     contig: String,
@@ -362,6 +368,16 @@ fn make_bam(dir: &Path, kind: Kind) -> PathBuf {
         }
     }
     reads.sort_by_key(|r| (r.0, r.1));
+    if kind == Kind::OneAltReadAtANoisySite {
+        let row = rows("CYP2D6_target_variant_38.txt").into_iter().find(|r| r[6] == NOISY_SITE).expect("the row of the noisy site");
+        assert_eq!((pos(&row, 1), row[2].len(), row[4].len()), (NOISY_SITE_POS, 1, 1), "the row of the noisy site");
+        let tid = tid_of("chr22").expect("chr22 is in this input");
+        let at = NOISY_SITE_POS - 1; // 0-based
+        // The 26th read over the site: the site sits near the middle of it.
+        let read = reads.iter_mut().filter(|r| r.0 == tid && r.1 <= at && at < r.1 + READ_LEN).nth(25).expect("a read over the site");
+        assert!(read.2[at - read.1].eq_ignore_ascii_case(&row[4].as_bytes()[0]), "the read carries the ref base at the site");
+        read.2[at - read.1] = row[2].as_bytes()[0].to_ascii_uppercase();
+    }
 
     let mut header = bam::header::Header::new();
     let mut hd = bam::header::HeaderRecord::new(b"HD");
@@ -765,6 +781,41 @@ fn the_diplotype_list_of_a_sample_without_a_call_is_no_list() {
     assert_eq!(with, without, "the record apart from Flags.diplotype_list and the block");
 }
 
+/// A site that the caller's strand test emptied is marked: the whole path from the call to the block.
+/// Without the mark a reader sees one alt read in `Raw` and a `Called` of 0, and cannot tell why.
+#[test]
+fn a_site_the_strand_test_emptied_is_marked_in_the_diplotype_list() {
+    let dir = std::env::temp_dir().join(format!("cyrius_whole_output_list_masked_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("make the work folder");
+    let _work = WorkFolder(dir.clone());
+    let bam = make_bam(&dir, Kind::OneAltReadAtANoisySite);
+    let plain = run_binary(&bam, &dir.join("out_plain"), &[]);
+    let run = run_binary(&bam, &dir.join("out_list"), &["--diplotype-list"]);
+    assert!(plain.success && run.success, "exit status; the caller's log ends:\n{}", run.log_tail);
+    assert_eq!(run.tsv, plain.tsv, "the TSV");
+    let mut with = record(&run);
+    let without = record(&plain);
+    // The caller saw the one alt read, and its strand test emptied the count: the call is `*1/*1` all the same.
+    assert_eq!(with["Variant_raw_count"][NOISY_SITE], "1(0:1),49");
+    assert_eq!((&with["Genotype"], &with["Filter"]), (&serde_json::json!("*1/*1"), &serde_json::json!("PASS")));
+    let block = with.as_object_mut().unwrap().remove("Diplotype_list").expect("the key is in the record");
+    assert_eq!(block["Sites_masked"], serde_json::json!([{"Site": NOISY_SITE, "By": "noisy_var_strand_filter"}]));
+    assert_eq!(block["Status"], "one_fits");
+    assert_eq!(block["Fits"], serde_json::json!(["*1/*1"]));
+    // One alt read of 50 still fits "no copy", and it is the lowest fit of `*1/*1`: the masked site is the
+    // call's weakest site, and its record carries the raw count and the mark.
+    let w = &block["Described"][0]["Weakest_site"];
+    assert_eq!(
+        (&w["Site"], &w["Raw"], &w["Copies"], &w["Called"], &w["Masked"]),
+        (&serde_json::json!(NOISY_SITE), &serde_json::json!("1(0:1),49"), &serde_json::json!(0), &serde_json::json!(0), &serde_json::json!("noisy_var_strand_filter"))
+    );
+    // Rule 8 on this sample too: nothing else in the record changes.
+    assert_eq!(with["Flags"]["diplotype_list"], serde_json::json!(true));
+    with["Flags"]["diplotype_list"] = serde_json::json!(false);
+    assert_eq!(with, without, "the record apart from Flags.diplotype_list and the block");
+}
+
 const DIPLOTYPE_LIST: &str = r#"{
  "Status": "one_fits",
  "Note": "exploratory; reads lost in mapping are not in the model; the caller's counts at the three read-pair sites are taken as they are; this is not a PASS; a fit is not the chance that a diplotype is right; the order of the list means nothing",
@@ -775,6 +826,16 @@ const DIPLOTYPE_LIST: &str = r#"{
  "Pairs_fit": 1,
  "Fit_before_caller_sites": 10,
  "Fits": ["*1/*1"],
+ "Call_on_list": true,
+ "Call": [{"Diplotype": "*1/*1", "In_table": true, "On_list": true}],
+ "Described": [
+  {"Diplotype": "*1/*1", "Is_call": true,
+   "Weakest_site": {"Site": "g.42126611C>G", "Raw": "0,46", "Alt": 0, "Ref": 46, "Of": 2,
+                    "Fit": [1.0, 1.3783967671079826e-08, 4.164147891520629e-25], "Called": 0, "Masked": null,
+                    "Copies": 0},
+   "Differs_from_call": []}
+ ],
+ "Not_described": 0,
  "Caller_sites": {
   "g.42126938C>T": {"Raw": "50,50", "Called": 0},
   "g.42127526C>T": {"Raw": "0,50", "Called": 0},
@@ -782,5 +843,6 @@ const DIPLOTYPE_LIST: &str = r#"{
  },
  "Sites_judged": 159,
  "Sites_no_reads": [],
+ "Sites_masked": [],
  "No_counts": ["exon9gc"]
 }"#;

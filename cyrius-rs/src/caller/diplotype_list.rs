@@ -54,14 +54,43 @@ struct Site {
     reference: u32,
 }
 
+/// One table pair as the walk judged it.
+struct Pair {
+    /// Per panel site, in file order: how many copies carry the site's variant.
+    copies: Vec<usize>,
+    /// The worst fit: the smallest fit over the judged sites, bit for bit. It meets the cut-off.
+    low: f64,
+    /// The worst site: the first judged site, in file order, whose fit is tied with `low`. Shown only.
+    worst: usize,
+    /// How often each read-pair site stands in the two rows together.
+    caller: [usize; 3],
+    /// The pair passes the read-pair step (always, when the step is off).
+    caller_ok: bool,
+}
+
 /// What the walk over the table pairs found. Later tasks add what they read.
 struct Walk {
     pairs_tested: u64,
     pairs_fit: u64,
     /// The diplotype keys (main alleles, sorted) of the pairs that fit the panel sites alone.
     before: std::collections::BTreeSet<Vec<String>>,
-    /// The diplotype keys (main alleles, sorted) of the fitting pairs.
-    keys: std::collections::BTreeSet<Vec<String>>,
+    /// Per diplotype key (main alleles, sorted): its fitting pairs, in walk order.
+    fitting: std::collections::BTreeMap<Vec<String>, Vec<Pair>>,
+    /// Per key of an option of today's call: every table pair with that key, in walk order.
+    every: HashMap<Vec<String>, Vec<Pair>>,
+}
+
+/// Two fits count as the same number when they differ by float noise only (choice O15). Relative at every
+/// size: 0 is tied only with 0. `y` is the smallest or the highest value looked for. The rule only picks
+/// which site or pair is shown; it never decides whether a pair fits.
+fn tied(x: f64, y: f64) -> bool {
+    (x - y).abs() <= 1e-9 * y.abs()
+}
+
+/// The pair with the highest worst fit; of tied ones the first in walk order (shown only).
+fn best_of<'p>(pairs: &[&'p Pair]) -> Option<&'p Pair> {
+    let high = pairs.iter().map(|p| p.low).fold(f64::NEG_INFINITY, f64::max);
+    pairs.iter().copied().find(|p| tied(p.low, high))
 }
 
 /// The variants of a table row: the `_`-separated parts, without empty parts and `NA`.
@@ -139,7 +168,18 @@ pub fn block(facts: &CallFacts, tables: &Tables, settings: &Settings) -> serde_j
     let called: [usize; 3] = CALLER_SITES
         .map(|t| facts.variants_called.map_or(0, |v| v.iter().filter(|x| x.as_str() == t).count()));
 
-    let mut walk = Walk { pairs_tested: 0, pairs_fit: 0, before: Default::default(), keys: Default::default() };
+    // The `;` options of today's call, trimmed, empty parts dropped.
+    let options: Vec<&str> =
+        facts.view.genotype.unwrap_or("").split(';').map(str::trim).filter(|g| !g.is_empty()).collect();
+    let option_keys: Vec<Vec<String>> = options.iter().map(|g| copy_multiset(g)).collect();
+
+    let mut walk = Walk {
+        pairs_tested: 0,
+        pairs_fit: 0,
+        before: Default::default(),
+        fitting: Default::default(),
+        every: option_keys.iter().map(|k| (k.clone(), Vec::new())).collect(),
+    };
     let mut copies = vec![0usize; sites.len()];
     for i in 0..alleles.len() {
         for j in i..alleles.len() {
@@ -148,24 +188,157 @@ pub fn block(facts: &CallFacts, tables: &Tables, settings: &Settings) -> serde_j
             for &s in panel_sites[i].iter().chain(&panel_sites[j]) {
                 copies[s] += 1;
             }
-            // The pair's worst fit is its smallest fit, bit for bit: that number meets the cut-off.
+            // The pair's worst fit is its smallest fit, bit for bit: that number meets the cut-off. The tie
+            // rule only picks the site that is shown for it.
             let low = judged.iter().map(|&s| tails[s][copies[s]]).fold(f64::INFINITY, f64::min);
-            if low >= m.level {
-                let key = copy_multiset(&format!("{}_{}", alleles[i], alleles[j]));
-                let fits_caller = !settings.caller_sites
-                    || (0..3).all(|c| caller_counts[i][c] + caller_counts[j][c] == called[c]);
+            let fits_panel = low >= m.level;
+            // A pair that does not fit is kept only when its key is an option of today's call.
+            if !fits_panel && walk.every.is_empty() {
+                continue;
+            }
+            let key = copy_multiset(&format!("{}_{}", alleles[i], alleles[j]));
+            if !fits_panel && !walk.every.contains_key(&key) {
+                continue;
+            }
+            let caller: [usize; 3] = [0, 1, 2].map(|c| caller_counts[i][c] + caller_counts[j][c]);
+            let caller_ok = !settings.caller_sites || caller == called;
+            let pair = || Pair {
+                copies: copies.clone(),
+                low,
+                worst: *judged.iter().find(|&&s| tied(tails[s][copies[s]], low)).expect("a judged site holds the smallest fit"),
+                caller,
+                caller_ok,
+            };
+            if let Some(every) = walk.every.get_mut(&key) {
+                every.push(pair());
+            }
+            if fits_panel {
                 walk.before.insert(key.clone());
-                if fits_caller {
+                if caller_ok {
                     walk.pairs_fit += 1;
-                    walk.keys.insert(key);
+                    walk.fitting.entry(key).or_default().push(pair());
                 }
             }
         }
     }
 
-    let mut keys: Vec<&Vec<String>> = walk.keys.iter().collect();
+    let mut keys: Vec<&Vec<String>> = walk.fitting.keys().collect();
     keys.sort_by(|a, b| order_key(a).partial_cmp(&order_key(b)).expect("no NaN"));
     let fits: Vec<String> = keys.iter().map(|k| genotype_name(k)).collect();
+
+    let n_called = |name: &str| facts.variants_called.map_or(0, |v| v.iter().filter(|x| x.as_str() == name).count());
+    let masked_by = |name: &str| facts.masked.iter().rev().find(|(s, _)| s == name).map(|(_, by)| by.as_str());
+    // A site record: the keys every record has, then `Copies` (and `Copies_call`) added by the caller.
+    let site_record = |s: usize| -> serde_json::Map<String, serde_json::Value> {
+        let site = &sites[s];
+        let uncallable = facts.uncallable.is_some_and(|u| u.contains(&site.name));
+        let mut r = serde_json::Map::new();
+        r.insert("Site".into(), site.name.as_str().into());
+        r.insert("Raw".into(), raw[&site.name].as_str().into());
+        r.insert("Alt".into(), site.alt.into());
+        r.insert("Ref".into(), site.reference.into());
+        r.insert("Of".into(), (if site.homology { 4 } else { 2 }).into());
+        r.insert("Fit".into(), tails[s].to_vec().into());
+        r.insert("Called".into(), if uncallable { serde_json::Value::Null } else { n_called(&site.name).into() });
+        r.insert("Masked".into(), masked_by(&site.name).into());
+        r
+    };
+
+    // The call's options: in the table, on the list; for one in the table and off the list, where it fails.
+    let mut call: Vec<serde_json::Value> = Vec::new();
+    let mut on_list_keys: Vec<&Vec<String>> = Vec::new();
+    for (g, key) in options.iter().zip(&option_keys) {
+        let every = &walk.every[key];
+        let mut entry = serde_json::Map::new();
+        entry.insert("Diplotype".into(), (*g).into());
+        entry.insert("In_table".into(), (!every.is_empty()).into());
+        entry.insert("On_list".into(), walk.fitting.contains_key(key).into());
+        if walk.fitting.contains_key(key) {
+            on_list_keys.push(key);
+        } else if !every.is_empty() {
+            // Of the pairs that pass the read-pair step (of all, when none does): the highest worst fit.
+            let all: Vec<&Pair> = every.iter().collect();
+            let passing: Vec<&Pair> = every.iter().filter(|p| p.caller_ok).collect();
+            let pair = best_of(if passing.is_empty() { &all } else { &passing }).expect("a pair of the key");
+            let fails_at: Vec<serde_json::Value> = judged
+                .iter()
+                .filter(|&&s| tails[s][pair.copies[s]] < m.level)
+                .map(|&s| {
+                    let mut r = site_record(s);
+                    r.insert("Copies".into(), pair.copies[s].into());
+                    r.into()
+                })
+                .collect();
+            entry.insert("Fails_at".into(), fails_at.into());
+            let fails_caller: Vec<serde_json::Value> = CALLER_SITES
+                .iter()
+                .enumerate()
+                .filter(|&(c, _)| settings.caller_sites && pair.caller[c] != called[c])
+                .map(|(c, t)| serde_json::json!({"Site": t, "Raw": raw.get(*t), "Copies": pair.caller[c], "Called": called[c]}))
+                .collect();
+            entry.insert("Fails_at_caller_sites".into(), fails_caller.into());
+        }
+        call.push(entry.into());
+    }
+    let call_on_list = !options.is_empty() && call.iter().all(|e| e["On_list"] == serde_json::json!(true));
+
+    // Per key and site: the sorted set of copy counts over its fitting pairs.
+    let copy_sets = |k: &Vec<String>| -> Vec<std::collections::BTreeSet<usize>> {
+        (0..sites.len()).map(|s| walk.fitting[k].iter().map(|p| p.copies[s]).collect()).collect()
+    };
+    // The call's set at a site: the union over its on-list options.
+    let call_sets: Option<Vec<std::collections::BTreeSet<usize>>> = (!on_list_keys.is_empty()).then(|| {
+        let mut union = vec![std::collections::BTreeSet::new(); sites.len()];
+        for k in &on_list_keys {
+            for (u, set) in union.iter_mut().zip(copy_sets(k)) {
+                u.extend(set);
+            }
+        }
+        union
+    });
+
+    // Ten in all: the call's on-list keys first, then keys in `Fits` order; then put in `Fits` order.
+    let mut described_keys: Vec<&Vec<String>> = keys.iter().copied().filter(|k| on_list_keys.contains(k)).collect();
+    for k in &keys {
+        if described_keys.len() >= DESCRIBED_MAX {
+            break;
+        }
+        if !described_keys.contains(k) {
+            described_keys.push(k);
+        }
+    }
+    described_keys.sort_by(|a, b| order_key(a).partial_cmp(&order_key(b)).expect("no NaN"));
+    let mut described: Vec<serde_json::Value> = Vec::new();
+    for k in described_keys {
+        let best = best_of(&walk.fitting[k].iter().collect::<Vec<_>>()).expect("a fitting pair of the key");
+        let mut weakest = site_record(best.worst);
+        weakest.insert("Copies".into(), best.copies[best.worst].into());
+        let is_call = on_list_keys.contains(&k);
+        let differs: serde_json::Value = match &call_sets {
+            None => serde_json::Value::Null,
+            Some(_) if is_call => serde_json::json!([]),
+            Some(call_sets) => {
+                let own = copy_sets(k);
+                (0..sites.len())
+                    .filter(|&s| own[s].is_disjoint(&call_sets[s]))
+                    .map(|s| {
+                        let mut r = site_record(s);
+                        r.insert("Copies".into(), own[s].iter().copied().collect::<Vec<_>>().into());
+                        r.insert("Copies_call".into(), call_sets[s].iter().copied().collect::<Vec<_>>().into());
+                        serde_json::Value::Object(r)
+                    })
+                    .collect::<Vec<_>>()
+                    .into()
+            }
+        };
+        let mut d = serde_json::Map::new();
+        d.insert("Diplotype".into(), genotype_name(k).into());
+        d.insert("Is_call".into(), is_call.into());
+        d.insert("Weakest_site".into(), weakest.into());
+        d.insert("Differs_from_call".into(), differs);
+        described.push(d.into());
+    }
+    let not_described = fits.len() - described.len();
     let status = match fits.len() {
         0 => "none_fits",
         1 => "one_fits",
@@ -181,6 +354,10 @@ pub fn block(facts: &CallFacts, tables: &Tables, settings: &Settings) -> serde_j
     out.insert("Pairs_fit".into(), walk.pairs_fit.into());
     out.insert("Fit_before_caller_sites".into(), walk.before.len().into());
     out.insert("Fits".into(), fits.into());
+    out.insert("Call_on_list".into(), call_on_list.into());
+    out.insert("Call".into(), call.into());
+    out.insert("Described".into(), described.into());
+    out.insert("Not_described".into(), not_described.into());
     let mut caller_sites = serde_json::Map::new();
     for (c, t) in CALLER_SITES.iter().enumerate() {
         caller_sites.insert(t.to_string(), serde_json::json!({"Raw": raw.get(*t), "Called": called[c]}));
@@ -189,6 +366,11 @@ pub fn block(facts: &CallFacts, tables: &Tables, settings: &Settings) -> serde_j
     out.insert("Sites_judged".into(), judged.len().into());
     let no_reads: Vec<&str> = sites.iter().filter(|s| s.alt + s.reference == 0).map(|s| s.name.as_str()).collect();
     out.insert("Sites_no_reads".into(), no_reads.into());
+    let masked: Vec<serde_json::Value> = sites
+        .iter()
+        .filter_map(|s| masked_by(&s.name).map(|by| serde_json::json!({"Site": s.name, "By": by})))
+        .collect();
+    out.insert("Sites_masked".into(), masked.into());
     out.insert("No_counts".into(), NO_COUNTS.to_vec().into());
     serde_json::Value::Object(out)
 }
@@ -608,5 +790,428 @@ mod tests {
         let off = run_with(&table, &facts("*27/*27", &tokens[..1], &raw), &PANEL_ONLY);
         assert_eq!(off["Fits"].as_array().unwrap().len(), 95);
         assert!(names(&off["Fits"]).contains(&"*27/*27".to_string()));
+    }
+
+    /// Relative at every size: with an absolute part, 0.0 would pass for a tiny expected fit.
+    fn close(got: &serde_json::Value, want: f64) -> bool {
+        (got.as_f64().unwrap() - want).abs() <= 1e-9 * want.abs()
+    }
+
+    fn site_keys(v: &serde_json::Value) -> Vec<&str> {
+        v.as_object().unwrap().keys().map(String::as_str).collect()
+    }
+
+    /// Case C2 of the design page, described as its sketch describes it.
+    #[test]
+    fn two_that_fit_are_compared_at_the_site_that_separates_them() {
+        let none: Vec<String> = Vec::new();
+        let raw = flat(28, &[(S100, "22,4"), (S1847, "14,13"), (S2851, "13,15"), (S4181, "28,0")]);
+        let b = run(&tiny_table(), &facts("*4/*65", &none, &raw));
+        assert_eq!(b["Call_on_list"], serde_json::json!(true));
+        assert_eq!(b["Call"], serde_json::json!([{"Diplotype": "*4/*65", "In_table": true, "On_list": true}]));
+        assert_eq!(b["Not_described"], 0);
+        let d = b["Described"].as_array().unwrap();
+        assert_eq!(d.len(), 2);
+        let (other, call) = (&d[0], &d[1]);
+        assert_eq!(other["Diplotype"], "*2/*4");
+        assert_eq!(other["Is_call"], serde_json::json!(false));
+        assert_eq!(call["Diplotype"], "*4/*65");
+        assert_eq!(call["Is_call"], serde_json::json!(true));
+        let w = &other["Weakest_site"];
+        assert_eq!(site_keys(w), ["Site", "Raw", "Alt", "Ref", "Of", "Fit", "Called", "Masked", "Copies"]);
+        assert_eq!(w["Masked"], serde_json::Value::Null);
+        assert_eq!(b["Sites_masked"], serde_json::json!([]));
+        assert_eq!(w["Site"], S100);
+        assert_eq!(w["Raw"], "22,4");
+        assert_eq!((w["Alt"].as_u64(), w["Ref"].as_u64(), w["Of"].as_u64(), w["Copies"].as_u64()), (Some(22), Some(4), Some(2), Some(1)));
+        assert_eq!(w["Called"], 0);
+        assert!(close(&w["Fit"][1], 0.007938417663665017));
+        assert!(close(&call["Weakest_site"]["Fit"][2], 0.059974315540111046));
+        let diff = other["Differs_from_call"].as_array().unwrap();
+        assert_eq!(diff.len(), 1);
+        assert_eq!(site_keys(&diff[0]), ["Site", "Raw", "Alt", "Ref", "Of", "Fit", "Called", "Masked", "Copies", "Copies_call"]);
+        assert_eq!(diff[0]["Site"], S100);
+        assert_eq!(diff[0]["Copies"], serde_json::json!([1]));
+        assert_eq!(diff[0]["Copies_call"], serde_json::json!([2]));
+        assert_eq!(call["Differs_from_call"], serde_json::json!([]));
+    }
+
+    fn fails(entry: &serde_json::Value) -> Vec<(String, u64, u64, u64)> {
+        entry["Fails_at"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| (r["Site"].as_str().unwrap().to_string(), r["Alt"].as_u64().unwrap(), r["Ref"].as_u64().unwrap(), r["Copies"].as_u64().unwrap()))
+            .collect()
+    }
+
+    /// Cases C5 and C7, and November's fixture site: nothing fits, no diplotype is suggested, and the sites
+    /// where today's call fails are shown with their counts.
+    #[test]
+    fn none_fits_shows_where_the_call_fails_and_suggests_nothing() {
+        let none: Vec<String> = Vec::new();
+        let raw = flat(30, &[(S100, "0,30"), (S1847, "15,15"), (S2851, "0,30"), (S4181, "0,30")]);
+        let b = run(&tiny_table(), &facts("*1/*4", &none, &raw));
+        assert_eq!(b["Status"], "none_fits");
+        assert_eq!(b["Call_on_list"], serde_json::json!(false));
+        assert!(b.get("Closest").is_none());
+        assert_eq!(b["Described"], serde_json::json!([]));
+        assert_eq!((&b["Call"][0]["In_table"], &b["Call"][0]["On_list"]), (&serde_json::json!(true), &serde_json::json!(false)));
+        assert_eq!(fails(&b["Call"][0]), [(S4181.to_string(), 0, 30, 1), (S100.to_string(), 0, 30, 1)]);
+        assert_eq!(b["Call"][0]["Fails_at_caller_sites"], serde_json::json!([]));
+
+        let raw = flat(370, &[(S100, "64,306"), (S1847, "185,185"), (S2851, "185,185"), (S4181, "370,0")]);
+        let b = run(&tiny_table(), &facts("*2/*4", &none, &raw));
+        assert_eq!(b["Status"], "none_fits");
+        assert_eq!(fails(&b["Call"][0]), [(S100.to_string(), 64, 306, 1)]);
+        assert!(close(&b["Call"][0]["Fails_at"][0]["Fit"][1], 1.7295594462696563e-05));
+
+        let table = full_table();
+        let (mut raw, tokens) = exact(&table, "*2", "*4", 40);
+        raw.insert(SITE.to_string(), "40,0".to_string());
+        let b = run(&table, &facts("*2/*4", &tokens, &raw));
+        assert_eq!(b["Status"], "none_fits");
+        assert_eq!(fails(&b["Call"][0]), [(SITE.to_string(), 40, 0, 0)]);
+        // With a cut-off of 0 (controls only) the same call is on the list.
+        let loose = Settings { model: Model { level: 0.0, ..Model::AGREED }, use_scope: true, caller_sites: true };
+        assert_eq!(run_with(&table, &facts("*2/*4", &tokens, &raw), &loose)["Call_on_list"], serde_json::json!(true));
+    }
+
+    /// The reads fit `*1/*27` but the caller counted no copy at the read-pair site: the call is off the list,
+    /// and the block says at which read-pair site.
+    #[test]
+    fn a_call_the_read_pair_step_rules_out_says_so() {
+        let table = full_table();
+        let (raw, _) = exact(&table, "*1", "*27", 40);
+        let none: Vec<String> = Vec::new();
+        let b = run(&table, &facts("*1/*27", &none, &raw));
+        assert_eq!(b["Call_on_list"], serde_json::json!(false));
+        assert_eq!(b["Call"][0]["Fails_at"], serde_json::json!([]));
+        assert_eq!(
+            b["Call"][0]["Fails_at_caller_sites"],
+            serde_json::json!([{"Site": "g.42126938C>T", "Raw": null, "Copies": 1, "Called": 0}])
+        );
+        // On both copies in the call, counted once by the caller: the block shows 2 against 1.
+        let (raw, tokens) = exact(&table, "*27", "*27", 40);
+        let b = run(&table, &facts("*27/*27", &tokens[..1], &raw));
+        assert_eq!(b["Call_on_list"], serde_json::json!(false));
+        assert_eq!(b["Call"][0]["Fails_at"], serde_json::json!([]));
+        assert_eq!(
+            b["Call"][0]["Fails_at_caller_sites"],
+            serde_json::json!([{"Site": "g.42126938C>T", "Raw": null, "Copies": 2, "Called": 1}])
+        );
+    }
+
+    #[test]
+    fn a_call_that_is_not_in_the_table_and_a_sub_allele_call() {
+        let table = full_table();
+        let (raw, tokens) = exact(&table, "*1", "*32", 40);
+        let b = run(&table, &facts("*1/*999", &tokens, &raw));
+        assert_eq!(b["Call"], serde_json::json!([{"Diplotype": "*1/*999", "In_table": false, "On_list": false}]));
+        assert_eq!(b["Call_on_list"], serde_json::json!(false));
+        let (raw, tokens) = exact(&table, "*2", "*4", 40);
+        let b = run(&table, &facts("*2/*4.001", &tokens, &raw));
+        assert_eq!(b["Call"], serde_json::json!([{"Diplotype": "*2/*4.001", "In_table": true, "On_list": true}]));
+        assert_eq!(b["Call_on_list"], serde_json::json!(true));
+    }
+
+    #[test]
+    fn called_is_the_callers_own_count_or_null_when_the_caller_could_not_call_the_site() {
+        let raw = flat(28, &[(S100, "22,4"), (S1847, "14,13"), (S2851, "13,15"), (S4181, "28,0")]);
+        let called: Vec<String> = [S100, S100, S1847, S2851, S4181, S4181].iter().map(|s| s.to_string()).collect();
+        let b = run(&tiny_table(), &facts("*4/*65", &called, &raw));
+        assert_eq!(b["Described"][0]["Weakest_site"]["Called"], 2);
+        let uncallable = vec![S100.to_string()];
+        let mut f = facts("*4/*65", &called, &raw);
+        f.uncallable = Some(&uncallable);
+        let b = run(&tiny_table(), &f);
+        assert_eq!(b["Described"][0]["Weakest_site"]["Called"], serde_json::Value::Null);
+        assert_eq!(b["Described"][0]["Differs_from_call"][0]["Called"], serde_json::Value::Null);
+    }
+
+    fn described(b: &serde_json::Value) -> Vec<String> {
+        b["Described"].as_array().unwrap().iter().map(|d| d["Diplotype"].as_str().unwrap().to_string()).collect()
+    }
+
+    /// Ten are described, and today's call always, wherever it stands in the order.
+    #[test]
+    fn ten_are_described_and_the_call_always() {
+        let table = full_table();
+        let (raw, tokens) = exact(&table, "*1", "*1", 40);
+        let first = ["*1/*1", "*1/*62", "*1/*75", "*1/*96", "*1/*97", "*1/*110", "*1/*112", "*1/*113", "*1/*124"];
+        let b = run(&table, &facts("*1/*1", &tokens, &raw));
+        assert_eq!(b["Fits"].as_array().unwrap().len(), 56);
+        assert_eq!(b["Not_described"], 46);
+        assert_eq!(described(&b), [&first[..], &["*1/*137"]].concat());
+
+        let b = run(&table, &facts("*137/*169", &tokens, &raw));
+        assert_eq!(b["Not_described"], 46);
+        assert_eq!(described(&b), [&first[..], &["*137/*169"]].concat());
+        assert_eq!(b["Described"][9]["Is_call"], serde_json::json!(true));
+        // `*1/*1` differs from that call at two homology sites: 0 of 4 copies against 1 of 4.
+        let diff = b["Described"][0]["Differs_from_call"].as_array().unwrap();
+        let sites: Vec<&str> = diff.iter().map(|r| r["Site"].as_str().unwrap()).collect();
+        assert_eq!(sites, ["g.42126578C>T", "g.42126962C>G"]);
+        assert_eq!((&diff[0]["Of"], &diff[0]["Copies"], &diff[0]["Copies_call"]), (&serde_json::json!(4), &serde_json::json!([0]), &serde_json::json!([1])));
+    }
+
+    #[test]
+    fn a_call_off_the_list_leaves_nothing_to_compare_with() {
+        let table = full_table();
+        let (raw, tokens) = exact(&table, "*1", "*32", 40);
+        let b = run(&table, &facts("*2/*4", &tokens, &raw));
+        assert_eq!(b["Call_on_list"], serde_json::json!(false));
+        assert_eq!(b["Described"].as_array().unwrap().len(), 10);
+        assert_eq!(b["Not_described"], 4);
+        assert!(b["Described"].as_array().unwrap().iter().all(|d| d["Differs_from_call"].is_null() && d["Is_call"] == serde_json::json!(false)));
+        assert_eq!(
+            fails(&b["Call"][0]),
+            [
+                ("g.42126611C>G".to_string(), 20, 20, 2),
+                ("g.42127803C>T".to_string(), 20, 20, 0),
+                ("g.42128945C>T".to_string(), 0, 40, 1),
+                ("g.42129809T>C".to_string(), 0, 40, 1),
+                ("g.42129819G>T".to_string(), 0, 40, 1),
+                ("g.42130692G>A".to_string(), 0, 40, 1),
+            ]
+        );
+        assert_eq!(b["Call"][0]["Fails_at_caller_sites"][0]["Site"], "g.42126938C>T");
+        assert_eq!((&b["Call"][0]["Fails_at_caller_sites"][0]["Copies"], &b["Call"][0]["Fails_at_caller_sites"][0]["Called"]), (&serde_json::json!(0), &serde_json::json!(1)));
+    }
+
+    #[test]
+    fn two_options_of_one_call_are_both_the_call() {
+        let table = full_table();
+        let (raw, tokens) = exact(&table, "*1", "*32", 40);
+        let b = run(&table, &facts("*1/*32;*27/*41", &tokens, &raw));
+        assert_eq!(b["Call_on_list"], serde_json::json!(true));
+        assert_eq!(b["Call"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            described(&b),
+            ["*1/*32", "*27/*41", "*27/*138", "*32/*62", "*32/*75", "*32/*96", "*32/*97", "*32/*110", "*32/*112", "*32/*113"]
+        );
+        assert_eq!((&b["Described"][0]["Is_call"], &b["Described"][1]["Is_call"], &b["Described"][2]["Is_call"]), (&serde_json::json!(true), &serde_json::json!(true), &serde_json::json!(false)));
+        let diff = &b["Described"][2]["Differs_from_call"];
+        assert_eq!(diff.as_array().unwrap().len(), 1);
+        assert_eq!((&diff[0]["Site"], &diff[0]["Copies"], &diff[0]["Copies_call"]), (&serde_json::json!("g.42126647C>T"), &serde_json::json!([1]), &serde_json::json!([0])));
+    }
+
+    /// One option of the call is on the list and one is not: the call is not on the list as a whole, and
+    /// the comparison uses the option that is on it (choice O9).
+    #[test]
+    fn a_call_with_one_option_on_the_list_and_one_off() {
+        let table = full_table();
+        let (raw, tokens) = exact(&table, "*2", "*4", 40);
+        let b = run(&table, &facts("*2/*4;*1/*1", &tokens, &raw));
+        assert_eq!(b["Call_on_list"], serde_json::json!(false));
+        let call = b["Call"].as_array().unwrap();
+        assert_eq!(call.len(), 2);
+        assert_eq!(call[0], serde_json::json!({"Diplotype": "*2/*4", "In_table": true, "On_list": true}));
+        assert_eq!((&call[1]["Diplotype"], &call[1]["In_table"], &call[1]["On_list"]), (&serde_json::json!("*1/*1"), &serde_json::json!(true), &serde_json::json!(false)));
+        assert_eq!(
+            fails(&call[1]),
+            [
+                ("g.42126611C>G".to_string(), 40, 0, 0),
+                ("g.42127941G>A".to_string(), 20, 20, 0),
+                ("g.42128945C>T".to_string(), 20, 20, 0),
+                ("g.42129130C>G".to_string(), 20, 20, 0),
+                ("g.42129809T>C".to_string(), 20, 20, 0),
+                ("g.42129819G>T".to_string(), 20, 20, 0),
+                ("g.42130692G>A".to_string(), 20, 20, 0),
+            ]
+        );
+        assert_eq!(call[1]["Fails_at_caller_sites"], serde_json::json!([]));
+        assert_eq!(b["Described"][0]["Diplotype"], "*2/*4");
+        assert_eq!(b["Described"][0]["Is_call"], serde_json::json!(true));
+        assert_eq!(b["Described"][0]["Differs_from_call"], serde_json::json!([]));
+        let diff = b["Described"][1]["Differs_from_call"].as_array().unwrap();
+        assert_eq!(b["Described"][1]["Diplotype"], "*4/*11");
+        assert_eq!(diff.len(), 1);
+        assert_eq!(diff[0]["Site"], "g.42129910C>G");
+    }
+
+    /// Fits that are equal on paper come out with different last digits (mirror counts at two sites). The
+    /// earlier site in the file is the weakest site, whichever of the two comes out smaller (choice O15).
+    /// Measured with the real `rule_out::tail`: `14,26` comes out smaller than `26,14`, so a plain minimum
+    /// fails the first arrangement. In the second program it is the other way round.
+    #[test]
+    fn near_ties_go_to_the_earlier_site() {
+        let table = full_table();
+        let (exact_counts, tokens) = exact(&table, "*2", "*4", 40);
+        // g.42127941G>A stands before g.42130692G>A in the site file. `*2/*4` carries each on one copy.
+        for (first, second) in [("26,14", "14,26"), ("14,26", "26,14")] {
+            let mut raw = exact_counts.clone();
+            raw.insert(S2851.to_string(), first.to_string());
+            raw.insert(S100.to_string(), second.to_string());
+            let b = run(&table, &facts("*2/*4", &tokens, &raw));
+            let described = b["Described"].as_array().unwrap();
+            let call = described.iter().find(|d| d["Is_call"] == serde_json::json!(true)).expect("the call is described");
+            let w = &call["Weakest_site"];
+            assert_eq!((&w["Site"], &w["Raw"], &w["Copies"]), (&serde_json::json!(S2851), &serde_json::json!(first), &serde_json::json!(1)));
+            assert!(close(&w["Fit"][1], 0.2647350357148512));
+        }
+    }
+
+    /// The tie rule picks the site that is shown. It must not decide whether a pair fits: the pair's
+    /// smallest fit itself meets the cut-off. Mirror counts give two fits that are tied and not equal. With
+    /// the cut-off at the higher of the two the pair does not fit, whichever of the two sites comes first.
+    /// (With the shown site's fit at the cut-off, one of the two arrangements fits: review round 3.)
+    #[test]
+    fn the_cut_off_looks_at_the_smallest_fit_in_either_order_of_the_sites() {
+        use crate::caller::rule_out::tail;
+        let table = full_table();
+        let (exact_counts, tokens) = exact(&table, "*2", "*4", 40);
+        let fit = [("26,14", tail(&Model::AGREED, 26, 14, 1, 2)), ("14,26", tail(&Model::AGREED, 14, 26, 1, 2))];
+        let (lower, lo, hi) = if fit[0].1 < fit[1].1 { (fit[0].0, fit[0].1, fit[1].1) } else { (fit[1].0, fit[1].1, fit[0].1) };
+        // If this line fails, the two sums came out equal on this machine. Then this test cannot tell the
+        // two rules apart here. It does not mean that the cut-off rule is broken.
+        assert!(lo < hi && hi - lo <= 1e-9 * lo, "two fits that are tied and not equal: {lo:e} and {hi:e}");
+        let at = |level: f64| Settings { model: Model { level, ..Model::AGREED }, use_scope: true, caller_sites: true };
+        // g.42127941G>A stands before g.42130692G>A in the site file. The two sites change places.
+        for (first, second) in [("26,14", "14,26"), ("14,26", "26,14")] {
+            let mut raw = exact_counts.clone();
+            raw.insert(S2851.to_string(), first.to_string());
+            raw.insert(S100.to_string(), second.to_string());
+            // A cut-off at the higher of the two fits: the pair's smallest fit is below it, in either order.
+            let b = run_with(&table, &facts("*2/*4", &tokens, &raw), &at(hi));
+            assert_eq!(b["Call"][0]["On_list"], serde_json::json!(false), "{first} then {second}");
+            let want = if first == lower { S2851 } else { S100 };
+            let sites: Vec<&str> = b["Call"][0]["Fails_at"].as_array().unwrap().iter().map(|r| r["Site"].as_str().unwrap()).collect();
+            assert_eq!(sites, [want], "{first} then {second}");
+            // A cut-off at the lower of the two: the pair fits, in either order.
+            let b = run_with(&table, &facts("*2/*4", &tokens, &raw), &at(lo));
+            assert_eq!(b["Call"][0]["On_list"], serde_json::json!(true), "{first} then {second}");
+        }
+    }
+
+    /// Today's call is `*1/*2;*1/*3`: one copy at A (first option) or one copy at B (second). The call's set
+    /// of copy counts at a site is the union over its on-list options: {0, 1} at A and at B.
+    #[test]
+    fn a_call_with_two_options_is_compared_with_both_together() {
+        let none: Vec<String> = Vec::new();
+        let (a, b_site) = (S2851, S100);
+        let table: HashMap<String, String> = [("*1", "NA"), ("*2", a), ("*3", b_site)]
+            .into_iter()
+            .map(|(allele, row)| (allele.to_string(), row.to_string()))
+            .collect();
+        let raw = flat(30, &[(a, "1,3"), (b_site, "1,3")]);
+        let b = run(&table, &facts("*1/*2;*1/*3", &none, &raw));
+        assert_eq!(names(&b["Fits"]), ["*1/*1", "*1/*2", "*1/*3", "*2/*2", "*2/*3", "*3/*3"]);
+        // One table pair per diplotype: no sub-allele is in play.
+        assert_eq!((b["Pairs_fit"].as_u64(), &b["Call_on_list"]), (Some(6), &serde_json::json!(true)));
+        let d = b["Described"].as_array().unwrap();
+        let is_call: Vec<bool> = d.iter().map(|entry| entry["Is_call"].as_bool().unwrap()).collect();
+        assert_eq!(is_call, [false, true, true, false, false, false]);
+        // `*2/*2` has two copies at A, the call 0 or 1: certain to differ at A, whichever option is real.
+        for (i, site) in [(3, a), (5, b_site)] {
+            let differs = d[i]["Differs_from_call"].as_array().unwrap();
+            assert_eq!(differs.len(), 1);
+            assert_eq!(
+                (&differs[0]["Site"], &differs[0]["Copies"], &differs[0]["Copies_call"]),
+                (&serde_json::json!(site), &serde_json::json!([2]), &serde_json::json!([0, 1]))
+            );
+        }
+        // `*1/*1` differs from the first option at A and from the second at B. So it does differ from the
+        // call, but at no one site for certain: nothing is listed. The same holds for `*2/*3`.
+        assert_eq!(d[0]["Differs_from_call"], serde_json::json!([]));
+        assert_eq!(d[4]["Differs_from_call"], serde_json::json!([]));
+    }
+
+    /// A site the caller's strand test emptied says so, and is judged on its raw count all the same (choice O4).
+    #[test]
+    fn a_masked_site_says_so() {
+        let table = full_table();
+        let (mut raw, tokens) = exact(&table, "*2", "*4", 40);
+        raw.insert(SITE.to_string(), "40,0".to_string());
+        let masked = vec![(SITE.to_string(), "strand_bias_all".to_string())];
+        let mut f = facts("*2/*4", &tokens, &raw);
+        f.masked = &masked;
+        let b = run(&table, &f);
+        assert_eq!(b["Status"], "none_fits");
+        let fail = &b["Call"][0]["Fails_at"][0];
+        assert_eq!(site_keys(fail), ["Site", "Raw", "Alt", "Ref", "Of", "Fit", "Called", "Masked", "Copies"]);
+        assert_eq!((&fail["Site"], &fail["Masked"]), (&serde_json::json!(SITE), &serde_json::json!("strand_bias_all")));
+        assert_eq!(b["Sites_masked"], serde_json::json!([{"Site": SITE, "By": "strand_bias_all"}]));
+        // Without the mark the same counts give the same status: the mark changes no fit.
+        let plain = run(&table, &facts("*2/*4", &tokens, &raw));
+        assert_eq!(plain["Status"], "none_fits");
+        assert_eq!(plain["Call"][0]["Fails_at"][0]["Masked"], serde_json::Value::Null);
+        assert_eq!(plain["Sites_masked"], serde_json::json!([]));
+    }
+
+    /// A made-up table of three rows. `*1.002` folds into `*1`, so `*1`+`*2` and `*1.002`+`*2` are two table
+    /// pairs of the diplotype `*1/*2`, walked in that order.
+    fn three_rows(star1: &[&str], star1_002: &[&str], star2: &[&str]) -> HashMap<String, String> {
+        let join = |v: &[&str]| if v.is_empty() { "NA".to_string() } else { v.join("_") };
+        [("*1", join(star1)), ("*1.002", join(star1_002)), ("*2", join(star2))]
+            .into_iter()
+            .map(|(a, k)| (a.to_string(), k))
+            .collect()
+    }
+
+    /// Which table pair of a diplotype is shown: the one with the highest worst fit, and of tied ones the
+    /// first in walk order (choice O15). `S2851` stands before `S100` in the site file.
+    #[test]
+    fn the_best_pair_of_a_diplotype_and_its_ties() {
+        let none: Vec<String> = Vec::new();
+        // In `t1` the first pair of `*1/*2` (`*1`+`*2`) has its worst site at S100 and the second
+        // (`*1.002`+`*2`) at S2851. In `t2` it is the other way round.
+        let t1 = three_rows(&[], &[S2851, S100], &[S100]);
+        let t2 = three_rows(&[S2851, S100], &[], &[S100]);
+        let weakest = |table: &HashMap<String, String>, c1: &str, c2: &str| -> serde_json::Value {
+            let raw = flat(30, &[(S2851, c1), (S100, c2)]);
+            let b = run(table, &facts("*1/*2", &none, &raw));
+            assert_eq!(names(&b["Fits"]), ["*1/*1", "*1/*2", "*2/*2"]);
+            assert_eq!((b["Pairs_tested"].as_u64(), b["Pairs_fit"].as_u64()), (Some(6), Some(4)));
+            let described = b["Described"].as_array().unwrap();
+            let call = described.iter().find(|d| d["Is_call"] == serde_json::json!(true)).expect("the call is described");
+            call["Weakest_site"].clone()
+        };
+        // Mirror counts: the two pairs' worst fits are equal on paper. The first pair in walk order is shown,
+        // whichever of the two comes out larger in the last digits. (With the real `rule_out::tail`, `5,25`
+        // comes out smaller than `25,5`; in the second program it is the other way round. So a plain maximum
+        // fails one of the two tables in each program.)
+        let w = weakest(&t1, "5,25", "25,5");
+        assert_eq!((&w["Site"], &w["Raw"], &w["Copies"]), (&serde_json::json!(S100), &serde_json::json!("25,5"), &serde_json::json!(1)));
+        assert!(close(&w["Fit"][1], 0.007451843067882385));
+        let w = weakest(&t2, "5,25", "25,5");
+        assert_eq!((&w["Site"], &w["Raw"], &w["Copies"]), (&serde_json::json!(S2851), &serde_json::json!("5,25"), &serde_json::json!(1)));
+        // Not tied: the pair with the higher worst fit is shown, here the second in walk order.
+        let w = weakest(&t1, "4,26", "27,3");
+        assert_eq!((&w["Site"], &w["Raw"], &w["Copies"]), (&serde_json::json!(S2851), &serde_json::json!("4,26"), &serde_json::json!(1)));
+        assert!(close(&w["Fit"][1], 0.002505207850369804));
+    }
+
+    /// Which table pair of a call that is not on the list is shown in `Fails_at`: of the pairs that pass the
+    /// read-pair step (of all pairs, when none does), the one with the highest worst fit; of tied ones the
+    /// first in walk order.
+    #[test]
+    fn the_failing_pair_of_the_call_and_its_ties() {
+        const CS: &str = "g.42126938C>T";
+        let none: Vec<String> = Vec::new();
+        let fails_of = |table: &HashMap<String, String>, c1: &str, c2: &str| -> (Vec<(String, u64, u64, u64)>, serde_json::Value) {
+            let raw = flat(40, &[(S2851, c1), (S100, c2)]);
+            let b = run(table, &facts("*1/*2", &none, &raw));
+            assert_eq!(names(&b["Fits"]), ["*2/*2"]);
+            assert_eq!(b["Call_on_list"], serde_json::json!(false));
+            (fails(&b["Call"][0]), b["Call"][0]["Fails_at_caller_sites"].clone())
+        };
+        let t1 = three_rows(&[], &[S2851, S100], &[S100]);
+        let t2 = three_rows(&[S2851, S100], &[], &[S100]);
+        let empty = serde_json::json!([]);
+        // Mirror counts, both pairs fail: tied, so the first pair in walk order is shown.
+        assert_eq!(fails_of(&t1, "2,40", "40,2"), (vec![(S100.to_string(), 40, 2, 1)], empty.clone()));
+        assert_eq!(fails_of(&t2, "2,40", "40,2"), (vec![(S2851.to_string(), 2, 40, 1)], empty.clone()));
+        // Not tied: the pair that comes closest (the higher worst fit) is shown, here the second in walk order.
+        assert_eq!(fails_of(&t1, "3,37", "39,1"), (vec![(S2851.to_string(), 3, 37, 1)], empty.clone()));
+        // A pair that passes the read-pair step goes before one that does not, also when its fit is lower.
+        let only_first_passes = three_rows(&[], &[S2851, S100, CS], &[S100]);
+        assert_eq!(fails_of(&only_first_passes, "3,37", "39,1"), (vec![(S100.to_string(), 39, 1, 1)], empty.clone()));
+        // When no pair passes that step, all are looked at, and the block shows both kinds of failure.
+        let none_passes = three_rows(&[CS], &[S2851, S100, CS], &[S100]);
+        assert_eq!(
+            fails_of(&none_passes, "3,37", "39,1"),
+            (vec![(S2851.to_string(), 3, 37, 1)], serde_json::json!([{"Site": CS, "Raw": null, "Copies": 1, "Called": 0}]))
+        );
     }
 }
