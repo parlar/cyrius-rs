@@ -310,18 +310,6 @@ fn evidence_json(
     })
 }
 
-/// `Phase_pairs_truncated`: `null` when the phase step did not run, otherwise
-/// whether `Phase_pairs` is cut short by a read error.
-fn phase_pairs_truncated_json(truncated: Option<bool>) -> serde_json::Value {
-    match truncated {
-        None => serde_json::Value::Null,
-        Some(t) => serde_json::json!(t),
-    }
-}
-
-/// The JSON `Phase_pairs`: null when the phase step did not run, else one
-/// object per pair it counted, in the order it evaluated them. `cis` includes
-/// the anchored both-REF fragments, which `rr` reports on their own.
 /// The JSON `Diplotype_list` value for a finished call. A panic anywhere in the list code becomes `no_list`
 /// with the reason `internal_error: ...`; the call is never touched.
 fn diplotype_list_json(
@@ -360,6 +348,18 @@ fn no_list_on_panic(work: impl FnOnce() -> serde_json::Value) -> serde_json::Val
     }
 }
 
+/// `Phase_pairs_truncated`: `null` when the phase step did not run, otherwise
+/// whether `Phase_pairs` is cut short by a read error.
+fn phase_pairs_truncated_json(truncated: Option<bool>) -> serde_json::Value {
+    match truncated {
+        None => serde_json::Value::Null,
+        Some(t) => serde_json::json!(t),
+    }
+}
+
+/// The JSON `Phase_pairs`: null when the phase step did not run, else one
+/// object per pair it counted, in the order it evaluated them. `cis` includes
+/// the anchored both-REF fragments, which `rr` reports on their own.
 fn phase_pairs_json(pairs: Option<&[PairEvidence]>) -> serde_json::Value {
     match pairs {
         None => serde_json::Value::Null,
