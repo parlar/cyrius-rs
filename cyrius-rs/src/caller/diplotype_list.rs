@@ -1446,6 +1446,29 @@ mod tests {
         assert_eq!(run(&tiny_table(), &facts("*1/*4", &none, &raw))["Phenotype_of_listed"], "n/a");
     }
 
+    /// With more than ten fits, `Phenotype_of_listed` covers every entry of `Fits`, not only the ten described.
+    /// A made-up table of eleven rows without variants, so every pair fits (66 diplotypes). The first ten in
+    /// `Fits` order are `*1` with a normal-function allele; `*1/*100` (no function) is the eleventh.
+    #[test]
+    fn the_phenotype_of_listed_covers_the_diplotypes_not_described() {
+        use crate::phenotype::{clinical_equivalence, match_phenotype};
+        let func = function_table();
+        let table: HashMap<String, String> = ["*1", "*2", "*27", "*33", "*34", "*35", "*39", "*45", "*46", "*48", "*100"]
+            .iter()
+            .map(|a| (a.to_string(), "NA".to_string()))
+            .collect();
+        let none: Vec<String> = Vec::new();
+        let raw = flat(30, &[]);
+        let b = run(&table, &facts("*1/*1", &none, &raw));
+        let fits = names(&b["Fits"]);
+        assert_eq!((fits.len(), b["Not_described"].as_u64()), (66, Some(56)));
+        let of = |names: &[String]| clinical_equivalence(&match_phenotype(Some(&names.join(";")), &func)).0;
+        // The case tells the two apart, so the test catches a block that looks at the ten only.
+        assert_eq!(of(&described(&b)), "same_effect");
+        assert_eq!(of(&fits), "different_effect");
+        assert_eq!(b["Phenotype_of_listed"], "different_effect");
+    }
+
     /// `Differs_from_call` lists only the sites where the two differ whatever their sub-alleles. Here `*2`
     /// and `*2.002` are two rows of one main allele: one carries A, the other B. So today's call `*2/*3` is
     /// (A, B) = (1, 0) or (0, 1), and `*3/*4` is (0, 0): the two differ at A or at B, both with reads, and
