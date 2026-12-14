@@ -819,6 +819,7 @@ fn a_site_the_strand_test_emptied_is_marked_in_the_diplotype_list() {
 const DIPLOTYPE_LIST: &str = r#"{
  "Status": "one_fits",
  "Note": "exploratory; reads lost in mapping are not in the model; the caller's counts at the three read-pair sites are taken as they are; this is not a PASS; a fit is not the chance that a diplotype is right; the order of the list means nothing",
+ "In_words": "One diplotype fits: *1/*1. Before the caller's own counts at the three read-pair sites were applied, 10 fit. Today's call *1/*1 is on the list.",
  "Shape": "two_copies",
  "Cut_off": 6.289308176100629e-05,
  "Model": {"Misread": 0.0004, "Spread": 0.023, "Mixed_in_max": 0.03},
@@ -828,14 +829,17 @@ const DIPLOTYPE_LIST: &str = r#"{
  "Fits": ["*1/*1"],
  "Call_on_list": true,
  "Call": [{"Diplotype": "*1/*1", "In_table": true, "On_list": true}],
+ "Call_narrowed_by": "none_recorded",
  "Described": [
-  {"Diplotype": "*1/*1", "Is_call": true,
+  {"Diplotype": "*1/*1", "Is_call": true, "Activity_score": "2.0", "Predicted_phenotype": "Normal Metabolizer",
    "Weakest_site": {"Site": "g.42126611C>G", "Raw": "0,46", "Alt": 0, "Ref": 46, "Of": 2,
                     "Fit": [1.0, 1.3783967671079826e-08, 4.164147891520629e-25], "Called": 0, "Masked": null,
                     "Copies": 0},
    "Differs_from_call": []}
  ],
  "Not_described": 0,
+ "Phenotype_of_listed": "n/a",
+ "Same_variants": [],
  "Caller_sites": {
   "g.42126938C>T": {"Raw": "50,50", "Called": 0},
   "g.42127526C>T": {"Raw": "0,50", "Called": 0},

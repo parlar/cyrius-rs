@@ -7,7 +7,7 @@ use indexmap::IndexMap;
 use crate::caller::candidate_ranking::copy_multiset;
 use crate::caller::evidence::CallView;
 use crate::caller::rule_out::{panel, parse_count, scope, tail, Model};
-use crate::phenotype::sort_diplotypes;
+use crate::phenotype::{clinical_equivalence, match_phenotype, sort_diplotypes};
 use crate::types::HaplotypeFunctionality;
 
 pub const NOTE: &str = "exploratory; reads lost in mapping are not in the model; the caller's counts at the three read-pair sites are taken as they are; this is not a PASS; a fit is not the chance that a diplotype is right; the order of the list means nothing";
@@ -43,7 +43,71 @@ impl Settings {
 }
 
 pub fn no_list(reasons: Vec<String>) -> serde_json::Value {
-    serde_json::json!({"Status": "no_list", "Note": NOTE, "Reason": reasons})
+    let in_words = format!("No list: {}.", reasons.join(", "));
+    serde_json::json!({"Status": "no_list", "Note": NOTE, "In_words": in_words, "Reason": reasons})
+}
+
+/// The narrowing step today's call records (choice O2). A fact about the call, not about any one group: the
+/// step worked on the caller's own short list and may never have seen a group's other members.
+fn call_narrowed_by(resolved_by: Option<&str>, call_info: Option<&str>) -> &'static str {
+    match (resolved_by, call_info) {
+        (Some("fragment_phase"), _) => "read_backed_phasing",
+        (Some("resolver"), _) => "resolver",
+        (_, Some("pick_common_allele")) => "rare_allele_rule",
+        _ => "none_recorded",
+    }
+}
+
+/// The sentence in words, from fixed templates and whole numbers only, read off the finished block (all keys
+/// but `In_words`). `genotype` is today's call as the record shows it.
+fn in_words(b: &serde_json::Map<String, serde_json::Value>, genotype: Option<&str>) -> String {
+    let status = b["Status"].as_str().unwrap_or_default();
+    let fits = b["Fits"].as_array().map_or(&[][..], Vec::as_slice);
+    let n = fits.len();
+    let before = b["Fit_before_caller_sites"].as_u64().unwrap_or(0) as usize;
+    let mut s = match status {
+        // The reads at the panel sites allow some: it is the caller's read-pair counts that leave none.
+        "none_fits" if before > 0 => "No diplotype in the table fits the read counts together with the caller's own counts at the three read-pair sites.".to_string(),
+        "none_fits" => "No diplotype in the table fits the read counts.".to_string(),
+        "one_fits" => format!("One diplotype fits: {}.", fits[0].as_str().unwrap_or_default()),
+        _ => format!("{n} diplotypes fit."),
+    };
+    if before > n {
+        // The list rests on the caller's read-pair counts.
+        s.push_str(&format!(" Before the caller's own counts at the three read-pair sites were applied, {before} fit."));
+    }
+    let on: Vec<bool> = b["Call"].as_array().map_or(Vec::new(), |c| c.iter().map(|e| e["On_list"] == serde_json::json!(true)).collect());
+    let genotype = genotype.unwrap_or_default();
+    if !on.is_empty() && on.iter().all(|&x| x) {
+        s = format!("{s} Today's call {genotype} is on the list.");
+    } else if on.iter().any(|&x| x) {
+        // Said first (design page, section 6).
+        s = format!("Today's call {genotype} is only partly on the list. {s}");
+    } else if !on.is_empty() {
+        s = format!("Today's call {genotype} is not on the list. {s}");
+    }
+    if status == "several_fit" && n == 2 && b["Call_on_list"] == serde_json::json!(true) {
+        let described = b["Described"].as_array().map_or(&[][..], Vec::as_slice);
+        let other: Vec<&serde_json::Value> = described.iter().filter(|d| d["Is_call"] != serde_json::json!(true)).collect();
+        if let [other] = other[..] {
+            if let Some([r]) = other["Differs_from_call"].as_array().map(Vec::as_slice) {
+                // `Differs_from_call` holds the sites where the two differ whatever their sub-alleles. They may
+                // differ at more sites, depending on the sub-allele, so the sentence does not say "only".
+                let (alt, reference) = (r["Alt"].as_u64().unwrap_or(0), r["Ref"].as_u64().unwrap_or(0));
+                s.push_str(&format!(
+                    " The one site where {} is certain to differ from it is {}",
+                    other["Diplotype"].as_str().unwrap_or_default(),
+                    r["Site"].as_str().unwrap_or_default()
+                ));
+                if alt + reference > 0 {
+                    s.push_str(&format!(": {alt} alt / {reference} ref."));
+                } else {
+                    s.push_str(", which has no reads.");
+                }
+            }
+        }
+    }
+    s
 }
 
 /// One panel entry with its raw count: (name, homology site, alt reads, ref reads).
@@ -78,6 +142,8 @@ struct Walk {
     fitting: std::collections::BTreeMap<Vec<String>, Vec<Pair>>,
     /// Per key of an option of today's call: every table pair with that key, in walk order.
     every: HashMap<Vec<String>, Vec<Pair>>,
+    /// Per sorted list of all variants of both rows: the keys of the fitting pairs that carry exactly it.
+    groups: HashMap<Vec<String>, std::collections::BTreeSet<Vec<String>>>,
 }
 
 /// Two fits count as the same number when they differ by float noise only (choice O15). Relative at every
@@ -179,6 +245,7 @@ pub fn block(facts: &CallFacts, tables: &Tables, settings: &Settings) -> serde_j
         before: Default::default(),
         fitting: Default::default(),
         every: option_keys.iter().map(|k| (k.clone(), Vec::new())).collect(),
+        groups: HashMap::new(),
     };
     let mut copies = vec![0usize; sites.len()];
     for i in 0..alleles.len() {
@@ -216,6 +283,13 @@ pub fn block(facts: &CallFacts, tables: &Tables, settings: &Settings) -> serde_j
                 walk.before.insert(key.clone());
                 if caller_ok {
                     walk.pairs_fit += 1;
+                    let mut variants: Vec<String> = variants_of(&tables.dstar[alleles[i]])
+                        .into_iter()
+                        .chain(variants_of(&tables.dstar[alleles[j]]))
+                        .map(str::to_string)
+                        .collect();
+                    variants.sort();
+                    walk.groups.entry(variants).or_default().insert(key.clone());
                     walk.fitting.entry(key).or_default().push(pair());
                 }
             }
@@ -282,6 +356,32 @@ pub fn block(facts: &CallFacts, tables: &Tables, settings: &Settings) -> serde_j
     }
     let call_on_list = !options.is_empty() && call.iter().all(|e| e["On_list"] == serde_json::json!(true));
 
+    // Groups of two or more keys whose fitting pairs carry exactly the same variants. Each group's keys in
+    // star-number order; the groups ordered by their lists of names, as plain text, name by name.
+    let mut same: Vec<Vec<&Vec<String>>> = walk
+        .groups
+        .values()
+        .filter(|ks| ks.len() > 1)
+        .map(|ks| {
+            let mut g: Vec<&Vec<String>> = ks.iter().collect();
+            g.sort_by(|a, b| order_key(a).partial_cmp(&order_key(b)).expect("no NaN"));
+            g
+        })
+        .collect();
+    same.sort_by_key(|g| g.iter().map(|k| genotype_name(k)).collect::<Vec<_>>());
+    same.dedup();
+    // A group's diplotypes that are options of today's call.
+    let printed = |g: &[&Vec<String>]| -> Vec<String> {
+        g.iter().filter(|k| option_keys.contains(k)).map(|k| genotype_name(k)).collect()
+    };
+    let same_variants: Vec<serde_json::Value> = same
+        .iter()
+        .map(|g| {
+            let names: Vec<String> = g.iter().map(|k| genotype_name(k)).collect();
+            serde_json::json!({"Diplotypes": names, "Printed_by_caller": printed(g)})
+        })
+        .collect();
+
     // Per key and site: the sorted set of copy counts over its fitting pairs.
     let copy_sets = |k: &Vec<String>| -> Vec<std::collections::BTreeSet<usize>> {
         (0..sites.len()).map(|s| walk.fitting[k].iter().map(|p| p.copies[s]).collect()).collect()
@@ -331,13 +431,44 @@ pub fn block(facts: &CallFacts, tables: &Tables, settings: &Settings) -> serde_j
                     .into()
             }
         };
+        // Only on a diplotype that is not a call option, when an option is on the list: what the comparison
+        // knows, and no more.
+        let separation = match differs.as_array() {
+            Some(_) if is_call => None,
+            None => None,
+            Some(sites) if sites.is_empty() => {
+                let shared = same.iter().any(|g| g.contains(&k) && !printed(g).is_empty());
+                Some(if shared { "same_variants" } else { "no_single_site" })
+            }
+            // Every listed site is without a read (`Alt + Ref`, not `Alt` alone). It does not say more: the
+            // two can also differ at a site with reads, when which of them carries what depends on the
+            // sub-allele.
+            Some(sites)
+                if sites.iter().all(|r| r["Alt"].as_u64().unwrap_or(0) + r["Ref"].as_u64().unwrap_or(0) == 0) =>
+            {
+                Some("no_reads_at_listed_sites")
+            }
+            Some(_) => None,
+        };
+        let name = genotype_name(k);
+        let phenotype = match_phenotype(Some(&name), tables.functionality).swap_remove(0);
         let mut d = serde_json::Map::new();
-        d.insert("Diplotype".into(), genotype_name(k).into());
+        d.insert("Diplotype".into(), name.into());
         d.insert("Is_call".into(), is_call.into());
+        d.insert("Activity_score".into(), phenotype.total_activity.into());
+        d.insert("Predicted_phenotype".into(), phenotype.predicted_phenotype.into());
         d.insert("Weakest_site".into(), weakest.into());
         d.insert("Differs_from_call".into(), differs);
+        if let Some(separation) = separation {
+            d.insert("Separation".into(), separation.into());
+        }
         described.push(d.into());
     }
+    let phenotype_of_listed = if fits.len() < 2 {
+        "n/a".to_string()
+    } else {
+        clinical_equivalence(&match_phenotype(Some(&fits.join(";")), tables.functionality)).0
+    };
     let not_described = fits.len() - described.len();
     let status = match fits.len() {
         0 => "none_fits",
@@ -356,8 +487,11 @@ pub fn block(facts: &CallFacts, tables: &Tables, settings: &Settings) -> serde_j
     out.insert("Fits".into(), fits.into());
     out.insert("Call_on_list".into(), call_on_list.into());
     out.insert("Call".into(), call.into());
+    out.insert("Call_narrowed_by".into(), call_narrowed_by(facts.resolved_by, facts.call_info).into());
     out.insert("Described".into(), described.into());
     out.insert("Not_described".into(), not_described.into());
+    out.insert("Phenotype_of_listed".into(), phenotype_of_listed.into());
+    out.insert("Same_variants".into(), same_variants.into());
     let mut caller_sites = serde_json::Map::new();
     for (c, t) in CALLER_SITES.iter().enumerate() {
         caller_sites.insert(t.to_string(), serde_json::json!({"Raw": raw.get(*t), "Called": called[c]}));
@@ -372,7 +506,17 @@ pub fn block(facts: &CallFacts, tables: &Tables, settings: &Settings) -> serde_j
         .collect();
     out.insert("Sites_masked".into(), masked.into());
     out.insert("No_counts".into(), NO_COUNTS.to_vec().into());
-    serde_json::Value::Object(out)
+    // The sentence is read off the finished block and stands after `Note`.
+    let sentence = in_words(&out, facts.view.genotype);
+    let mut ordered = serde_json::Map::new();
+    for (k, v) in out {
+        let after_note = k == "Note";
+        ordered.insert(k, v);
+        if after_note {
+            ordered.insert("In_words".into(), sentence.clone().into());
+        }
+    }
+    serde_json::Value::Object(ordered)
 }
 
 /// The target sites where a strand test of today's caller set the alt count to 0, with the test's name (the
@@ -1213,5 +1357,329 @@ mod tests {
             fails_of(&none_passes, "3,37", "39,1"),
             (vec![(S2851.to_string(), 3, 37, 1)], serde_json::json!([{"Site": CS, "Raw": null, "Copies": 1, "Called": 0}]))
         );
+    }
+
+    /// `*1`+`*32` and `*27`+`*41` carry the same variants. Read counts cannot tell them apart.
+    #[test]
+    fn the_same_variants_split_differently_are_one_group() {
+        let table = full_table();
+        let (raw, tokens) = exact(&table, "*1", "*32", 40);
+        let b = run(&table, &facts("*1/*32", &tokens, &raw));
+        assert_eq!(b["Fits"].as_array().unwrap().len(), 14);
+        assert_eq!(b["Fit_before_caller_sites"], 51);
+        assert_eq!(
+            b["Same_variants"],
+            serde_json::json!([{"Diplotypes": ["*1/*32", "*27/*41", "*119/*162"], "Printed_by_caller": ["*1/*32"]}])
+        );
+        assert_eq!(b["Call_narrowed_by"], "none_recorded");
+        assert_eq!(b["Described"][1]["Diplotype"], "*27/*41");
+        assert_eq!(b["Described"][1]["Differs_from_call"], serde_json::json!([]));
+        assert_eq!(b["Described"][1]["Separation"], "same_variants");
+        assert!(b["Described"][0].get("Separation").is_none(), "the call itself has no Separation");
+        assert!(b["Described"][2].get("Separation").is_none(), "a diplotype with a differing site has no Separation");
+
+        for (resolved_by, call_info, want) in [
+            (Some("fragment_phase"), None, "read_backed_phasing"),
+            (Some("resolver"), None, "resolver"),
+            (None, Some("pick_common_allele"), "rare_allele_rule"),
+            (Some("resolver"), Some("pick_common_allele"), "resolver"),
+        ] {
+            let mut f = facts("*1/*32", &tokens, &raw);
+            f.resolved_by = resolved_by;
+            f.call_info = call_info;
+            let b = run(&table, &f);
+            // The step is named for the call as a whole. No group claims it (choice O2).
+            assert_eq!(b["Call_narrowed_by"], want);
+            assert_eq!(site_keys(&b["Same_variants"][0]), ["Diplotypes", "Printed_by_caller"]);
+        }
+        // The caller printed two of the three.
+        let both = run(&table, &facts("*1/*32;*27/*41", &tokens, &raw));
+        assert_eq!(both["Same_variants"][0]["Printed_by_caller"], serde_json::json!(["*1/*32", "*27/*41"]));
+        // The caller printed none of them.
+        let other = run(&table, &facts("*2/*4", &tokens, &raw));
+        assert_eq!(other["Same_variants"][0]["Printed_by_caller"], serde_json::json!([]));
+        assert_eq!(other["Call_narrowed_by"], "none_recorded");
+    }
+
+    /// One option of the call is on the list and one is not. The comparison uses the one that is on it, so a
+    /// diplotype with the same variants as that option still says `same_variants` (choice O9).
+    #[test]
+    fn one_option_on_the_list_is_enough_for_separation() {
+        let table = full_table();
+        let (raw, tokens) = exact(&table, "*1", "*32", 40);
+        let b = run(&table, &facts("*1/*32;*2/*4", &tokens, &raw));
+        assert_eq!(b["Call_on_list"], serde_json::json!(false));
+        assert_eq!((&b["Call"][0]["On_list"], &b["Call"][1]["On_list"]), (&serde_json::json!(true), &serde_json::json!(false)));
+        assert_eq!(b["Described"][0]["Diplotype"], "*1/*32");
+        assert_eq!(b["Described"][0]["Is_call"], serde_json::json!(true));
+        assert!(b["Described"][0].get("Separation").is_none(), "the call option itself has no Separation");
+        assert_eq!(b["Described"][1]["Diplotype"], "*27/*41");
+        assert_eq!(b["Described"][1]["Differs_from_call"], serde_json::json!([]));
+        assert_eq!(b["Described"][1]["Separation"], "same_variants");
+        assert_eq!(
+            b["Same_variants"],
+            serde_json::json!([{"Diplotypes": ["*1/*32", "*27/*41", "*119/*162"], "Printed_by_caller": ["*1/*32"]}])
+        );
+    }
+
+    /// The phenotype shown is the caller's own, from the same functions the record's phenotype comes from.
+    #[test]
+    fn the_phenotype_is_the_callers_own() {
+        use crate::phenotype::{clinical_equivalence, match_phenotype};
+        let none: Vec<String> = Vec::new();
+        let func = function_table();
+        let raw = flat(28, &[(S100, "22,4"), (S1847, "14,13"), (S2851, "13,15"), (S4181, "28,0")]);
+        let b = run(&tiny_table(), &facts("*4/*65", &none, &raw));
+        for d in b["Described"].as_array().unwrap() {
+            let p = &match_phenotype(d["Diplotype"].as_str(), &func)[0];
+            assert_eq!(d["Activity_score"], p.total_activity.as_str());
+            assert_eq!(d["Predicted_phenotype"], p.predicted_phenotype.as_str());
+        }
+        let all = match_phenotype(Some("*2/*4;*4/*65"), &func);
+        assert_eq!(b["Phenotype_of_listed"], clinical_equivalence(&all).0.as_str());
+        assert_ne!(b["Phenotype_of_listed"], "n/a");
+
+        let raw = flat(30, &[(S100, "15,15"), (S1847, "14,16"), (S2851, "16,14"), (S4181, "30,0")]);
+        let one = run(&tiny_table(), &facts("*2/*4", &none, &raw));
+        assert_eq!(one["Phenotype_of_listed"], "n/a");
+        let raw = flat(30, &[(S100, "0,30"), (S1847, "15,15"), (S2851, "0,30"), (S4181, "0,30")]);
+        assert_eq!(run(&tiny_table(), &facts("*1/*4", &none, &raw))["Phenotype_of_listed"], "n/a");
+    }
+
+    /// `Differs_from_call` lists only the sites where the two differ whatever their sub-alleles. Here `*2`
+    /// and `*2.002` are two rows of one main allele: one carries A, the other B. So today's call `*2/*3` is
+    /// (A, B) = (1, 0) or (0, 1), and `*3/*4` is (0, 0): the two differ at A or at B, both with reads, and
+    /// neither site is listed. The block must not say that the two differ only where it lists a site.
+    #[test]
+    fn a_difference_that_depends_on_the_sub_allele_is_not_listed_and_not_denied() {
+        let none: Vec<String> = Vec::new();
+        let (a, b_site, u, d) = (S2851, S100, S1847, S4181);
+        let table: HashMap<String, String> =
+            [("*2", format!("{a}_{d}")), ("*2.002", format!("{b_site}_{d}")), ("*3", "NA".to_string()), ("*4", format!("{u}_{d}"))]
+                .into_iter()
+                .map(|(allele, row)| (allele.to_string(), row))
+                .collect();
+        let block_with = |u_count: &str| -> serde_json::Value {
+            let raw = flat(30, &[(a, "5,25"), (b_site, "5,25"), (u, u_count), (d, "15,15")]);
+            let b = run(&table, &facts("*2/*3", &none, &raw));
+            assert_eq!(names(&b["Fits"]), ["*2/*3", "*3/*4"]);
+            assert_eq!((b["Pairs_fit"].as_u64(), &b["Call_on_list"]), (Some(3), &serde_json::json!(true)));
+            assert_eq!((&b["Described"][0]["Is_call"], &b["Described"][1]["Diplotype"]), (&serde_json::json!(true), &serde_json::json!("*3/*4")));
+            let differs = b["Described"][1]["Differs_from_call"].as_array().unwrap();
+            assert_eq!(differs.len(), 1);
+            assert_eq!(
+                (&differs[0]["Site"], &differs[0]["Copies"], &differs[0]["Copies_call"]),
+                (&serde_json::json!(u), &serde_json::json!([1]), &serde_json::json!([0]))
+            );
+            b
+        };
+        // U has no read; A and B have reads. The block says what it knows: the one certain site has no reads.
+        let b = block_with("0,0");
+        assert_eq!(b["Described"][1]["Separation"], "no_reads_at_listed_sites");
+        assert_eq!(
+            b["In_words"],
+            "2 diplotypes fit. Today's call *2/*3 is on the list. The one site where *3/*4 is certain to differ from it is g.42128945C>T, which has no reads."
+        );
+        // U has reads that fit both counts. The same wording, with the counts.
+        let b = block_with("5,25");
+        assert!(b["Described"][1].get("Separation").is_none(), "the listed site has reads: no Separation");
+        assert_eq!(
+            b["In_words"],
+            "2 diplotypes fit. Today's call *2/*3 is on the list. The one site where *3/*4 is certain to differ from it is g.42128945C>T: 5 alt / 25 ref."
+        );
+        // The other way round: today's call is `*3/*4`. `*2/*3` has 0 or 1 copy at A and at B, the call 0 at
+        // both. The sets share the 0, so neither site is listed: a site is listed only when they share no
+        // value.
+        let raw = flat(30, &[(a, "5,25"), (b_site, "5,25"), (u, "5,25"), (d, "15,15")]);
+        let b = run(&table, &facts("*3/*4", &none, &raw));
+        assert_eq!(
+            (&b["Described"][0]["Diplotype"], &b["Described"][0]["Is_call"]),
+            (&serde_json::json!("*2/*3"), &serde_json::json!(false))
+        );
+        let differs = b["Described"][0]["Differs_from_call"].as_array().unwrap();
+        assert_eq!(differs.len(), 1);
+        assert_eq!(
+            (&differs[0]["Site"], &differs[0]["Copies"], &differs[0]["Copies_call"]),
+            (&serde_json::json!(u), &serde_json::json!([0]), &serde_json::json!([1]))
+        );
+    }
+
+    /// `no_reads_at_listed_sites` needs every listed site to be without a read. A site with reads and no alt
+    /// read is a site with reads.
+    #[test]
+    fn no_reads_means_no_read_at_every_listed_site() {
+        let none: Vec<String> = Vec::new();
+        let (a, b_site) = (S2851, S100);
+        let table_of = |row: String| -> HashMap<String, String> {
+            [("*1".to_string(), "NA".to_string()), ("*2".to_string(), row)].into_iter().collect()
+        };
+        // One listed site, with reads and no alt read: no `Separation`, and the sentence gives the counts.
+        let raw = flat(30, &[(a, "0,6")]);
+        let b = run(&table_of(a.to_string()), &facts("*1/*2", &none, &raw));
+        assert_eq!(names(&b["Fits"]), ["*1/*1", "*1/*2"]);
+        let differs = b["Described"][0]["Differs_from_call"].as_array().unwrap();
+        assert_eq!(differs.len(), 1);
+        assert_eq!(
+            (&differs[0]["Site"], &differs[0]["Alt"], &differs[0]["Ref"]),
+            (&serde_json::json!(a), &serde_json::json!(0), &serde_json::json!(6))
+        );
+        assert!(b["Described"][0].get("Separation").is_none(), "the listed site has reads: no Separation");
+        assert_eq!(
+            b["In_words"],
+            "2 diplotypes fit. Today's call *1/*2 is on the list. The one site where *1/*1 is certain to differ from it is g.42127941G>A: 0 alt / 6 ref."
+        );
+        // Two listed sites, one without reads and one with. Not every listed site is without reads, so there
+        // is no `Separation`. And there is not one site to name, so there is no last sentence.
+        let raw = flat(30, &[(a, "0,0"), (b_site, "0,6")]);
+        let b = run(&table_of(format!("{a}_{b_site}")), &facts("*1/*2", &none, &raw));
+        assert_eq!(names(&b["Fits"]), ["*1/*1", "*1/*2"]);
+        let differs = b["Described"][0]["Differs_from_call"].as_array().unwrap();
+        assert_eq!(differs.len(), 2);
+        assert_eq!((&differs[0]["Site"], &differs[1]["Site"]), (&serde_json::json!(a), &serde_json::json!(b_site)));
+        assert!(b["Described"][0].get("Separation").is_none(), "one of the two listed sites has reads: no Separation");
+        assert_eq!(b["In_words"], "2 diplotypes fit. Today's call *1/*2 is on the list.");
+    }
+
+    /// The made-up call with two options of Task 5. `*1/*1` differs from each option at another site, so no
+    /// site is listed for it. Its entry says `no_single_site`. It does not say `same_variants`.
+    #[test]
+    fn no_single_site_when_the_site_depends_on_the_option() {
+        let none: Vec<String> = Vec::new();
+        let (a, b_site) = (S2851, S100);
+        let table: HashMap<String, String> = [("*1", "NA"), ("*2", a), ("*3", b_site)]
+            .into_iter()
+            .map(|(allele, row)| (allele.to_string(), row.to_string()))
+            .collect();
+        let raw = flat(30, &[(a, "1,3"), (b_site, "1,3")]);
+        let b = run(&table, &facts("*1/*2;*1/*3", &none, &raw));
+        let d = b["Described"].as_array().unwrap();
+        assert_eq!((&d[0]["Diplotype"], &d[0]["Separation"]), (&serde_json::json!("*1/*1"), &serde_json::json!("no_single_site")));
+        assert_eq!((&d[4]["Diplotype"], &d[4]["Separation"]), (&serde_json::json!("*2/*3"), &serde_json::json!("no_single_site")));
+        for i in [1, 2, 3, 5] {
+            assert!(d[i].get("Separation").is_none(), "entry {i} is a call option or has a listed site with reads");
+        }
+        assert_eq!(b["Same_variants"], serde_json::json!([]));
+        assert_eq!(b["In_words"], "6 diplotypes fit. Today's call *1/*2;*1/*3 is on the list.");
+    }
+
+    #[test]
+    fn the_sentence_in_words() {
+        let none: Vec<String> = Vec::new();
+        // The read-pair sentence, with the number that fitted before that step (choice O1).
+        let before = |m: u32| format!(" Before the caller's own counts at the three read-pair sites were applied, {m} fit.");
+        let raw = flat(28, &[(S100, "22,4"), (S1847, "14,13"), (S2851, "13,15"), (S4181, "28,0")]);
+        let b = run(&tiny_table(), &facts("*4/*65", &none, &raw));
+        assert_eq!(
+            b["In_words"],
+            "2 diplotypes fit. Today's call *4/*65 is on the list. The one site where *2/*4 is certain to differ from it is g.42130692G>A: 22 alt / 4 ref."
+        );
+        assert!(b["Described"][0].get("Separation").is_none(), "the listed site has reads: no Separation");
+        // The same two fit when the site has no read at all. Both the sentence and the entry say that the
+        // listed site has no reads.
+        let raw = flat(28, &[(S100, "0,0"), (S1847, "14,13"), (S2851, "13,15"), (S4181, "28,0")]);
+        let b = run(&tiny_table(), &facts("*4/*65", &none, &raw));
+        assert_eq!(names(&b["Fits"]), ["*2/*4", "*4/*65"]);
+        assert_eq!(b["Described"][0]["Differs_from_call"][0]["Site"], S100);
+        assert_eq!(b["Described"][0]["Separation"], "no_reads_at_listed_sites");
+        assert!(b["Described"][1].get("Separation").is_none(), "the call itself has no Separation");
+        assert_eq!(
+            b["In_words"],
+            "2 diplotypes fit. Today's call *4/*65 is on the list. The one site where *2/*4 is certain to differ from it is g.42130692G>A, which has no reads."
+        );
+        let raw = flat(30, &[(S100, "0,30"), (S1847, "15,15"), (S2851, "0,30"), (S4181, "0,30")]);
+        assert_eq!(
+            run(&tiny_table(), &facts("*1/*4", &none, &raw))["In_words"],
+            "Today's call *1/*4 is not on the list. No diplotype in the table fits the read counts."
+        );
+        let table = full_table();
+        let (raw, tokens) = exact(&table, "*2", "*4", 40);
+        assert_eq!(
+            run(&table, &facts("*2/*4", &tokens, &raw))["In_words"],
+            format!("8 diplotypes fit.{} Today's call *2/*4 is on the list.", before(9))
+        );
+        assert_eq!(
+            run(&table, &facts("*2/*4;*1/*1", &tokens, &raw))["In_words"],
+            format!("Today's call *2/*4;*1/*1 is only partly on the list. 8 diplotypes fit.{}", before(9))
+        );
+        let (raw, tokens) = exact(&table, "*1", "*32", 40);
+        assert_eq!(
+            run(&table, &facts("*2/*4", &tokens, &raw))["In_words"],
+            format!("Today's call *2/*4 is not on the list. 14 diplotypes fit.{}", before(51))
+        );
+        assert_eq!(
+            run(&table, &facts("*1/*32;*27/*41", &tokens, &raw))["In_words"],
+            format!("14 diplotypes fit.{} Today's call *1/*32;*27/*41 is on the list.", before(51))
+        );
+        assert_eq!(
+            run(&table, &facts("*1/*32;*2/*4", &tokens, &raw))["In_words"],
+            format!("Today's call *1/*32;*2/*4 is only partly on the list. 14 diplotypes fit.{}", before(51))
+        );
+        // One is left, and it rests on the caller's count at a read-pair site: the sentence says so.
+        let (raw, tokens) = exact(&table, "*27", "*27", 40);
+        assert_eq!(
+            run(&table, &facts("*27/*27", &tokens, &raw))["In_words"],
+            format!("One diplotype fits: *27/*27.{} Today's call *27/*27 is on the list.", before(95))
+        );
+        // The caller's count at a read-pair site is one no table pair has: the step removes all 95. The
+        // sentence must not say that the reads fit none: they fit 95.
+        let (raw, tokens) = exact(&table, "*1", "*27", 40);
+        let three = [tokens.clone(), tokens.clone(), tokens.clone()].concat();
+        let b = run(&table, &facts("*1/*27", &three, &raw));
+        assert_eq!(b["Status"], "none_fits");
+        assert_eq!(b["Fit_before_caller_sites"], 95);
+        assert_eq!(
+            b["In_words"],
+            format!(
+                "Today's call *1/*27 is not on the list. No diplotype in the table fits the read counts together with the caller's own counts at the three read-pair sites.{}",
+                before(95)
+            )
+        );
+        // With the read-pair step off (controls only) there is no such sentence.
+        assert_eq!(
+            run_with(&table, &facts("*1/*1", &none, &raw), &PANEL_ONLY)["In_words"],
+            "95 diplotypes fit. Today's call *1/*1 is on the list."
+        );
+        let (raw, tokens) = exact(&table, "*1", "*32", 40);
+        let mut f = facts("*1/*2x2", &tokens, &raw);
+        f.view.total_cn = Some(5);
+        f.view.cnv_group = Some("cn3");
+        assert_eq!(run(&table, &f)["In_words"], "No list: total_cn, cnv_group.");
+        assert_eq!(no_list(vec!["internal_error: boom".to_string()])["In_words"], "No list: internal_error: boom.");
+        // No call at all can reach the block only with the scope switch off (controls): no call sentence.
+        let (raw, tokens) = exact(&table, "*2", "*4", 40);
+        let mut f = facts("*2/*4", &tokens, &raw);
+        f.view.genotype = None;
+        let off = Settings { model: Model::AGREED, use_scope: false, caller_sites: true };
+        let b = run_with(&table, &f, &off);
+        assert_eq!(b["In_words"], format!("8 diplotypes fit.{}", before(9)));
+        assert_eq!(b["Call"], serde_json::json!([]));
+        assert_eq!(b["Call_on_list"], serde_json::json!(false));
+        assert_eq!(b["Call_narrowed_by"], "none_recorded");
+    }
+
+    #[test]
+    fn the_block_has_exactly_the_agreed_keys_in_order() {
+        let table = full_table();
+        let (raw, tokens) = exact(&table, "*1", "*32", 40);
+        let b = run(&table, &facts("*1/*32", &tokens, &raw));
+        assert_eq!(
+            site_keys(&b),
+            [
+                "Status", "Note", "In_words", "Shape", "Cut_off", "Model", "Pairs_tested", "Pairs_fit",
+                "Fit_before_caller_sites", "Fits", "Call_on_list", "Call", "Call_narrowed_by", "Described",
+                "Not_described", "Phenotype_of_listed", "Same_variants", "Caller_sites", "Sites_judged",
+                "Sites_no_reads", "Sites_masked", "No_counts",
+            ]
+        );
+        assert_eq!(site_keys(&b["Same_variants"][0]), ["Diplotypes", "Printed_by_caller"]);
+        assert_eq!(
+            site_keys(&b["Described"][0]),
+            ["Diplotype", "Is_call", "Activity_score", "Predicted_phenotype", "Weakest_site", "Differs_from_call"]
+        );
+        assert_eq!(
+            site_keys(&b["Described"][1]),
+            ["Diplotype", "Is_call", "Activity_score", "Predicted_phenotype", "Weakest_site", "Differs_from_call", "Separation"]
+        );
+        assert_eq!(site_keys(&no_list(vec!["genotype".to_string()])), ["Status", "Note", "In_words", "Reason"]);
     }
 }
