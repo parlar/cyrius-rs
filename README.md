@@ -308,6 +308,22 @@ sample123    *1/*4      PASS     0.96 (HIGH)    1.0              Intermediate Me
 
 The confidence score (0–1) is a weighted combination of six quality signals: depth quality, CN rounding quality, match quality, variant completeness, variant specificity, and D6/D7 SNP ratio consistency. Labels: HIGH (≥0.85), MEDIUM (0.50–0.84), LOW (<0.50).
 
+### Diplotype list (`--diplotype-list`)
+
+With `--diplotype-list` the JSON gets a `Diplotype_list` block. It lists every diplotype from the star table that still fits the read counts, and compares each one with the call. It is exploratory and output only: it changes no call, no Filter and no TSV column. A diplotype on the list is not a PASS, and a fit is not the chance that it is right.
+
+- **Which calls.** Only plain two-copy calls get a list. Every other copy-number shape gets `"Status": "no_list"` with a `Reason`. A check on made-up counts found that with three or four copies the lists grow too long to be useful (branch `exp/diplotype-list-shapes`).
+- **What "fits" means.** Each pair of star-table rows is tested site by site with a count model (`Model`: misread rate 0.0004, spread 0.023, up to 3 % mixed-in DNA). A pair fits when no site is below the cut-off (`Cut_off` = 0.01 / 159, about 6.3e-5). Its counts at the three read-pair sites must also equal the caller's own. Sites without reads rule nothing out and are listed in `Sites_no_reads`.
+- **Status.** `one_fits`, `several_fit`, `none_fits`, or `no_list`. `In_words` says the result in one sentence.
+- **Main keys.**
+  - `Fits`: every diplotype that fits.
+  - `Call_on_list`: whether today's call is one of them.
+  - `Described`: at most 10 of them, with today's call always included. Each has its phenotype, its weakest site (`Weakest_site`), and the sites where it differs from the call (`Differs_from_call`).
+  - `Not_described`: how many fit but are not described.
+  - `Phenotype_of_listed`: covers all of `Fits`, not only the described ones. It is `same_effect`, `different_effect` or `unknown_effect`, and `n/a` with fewer than two fits.
+
+See the [design page](docs/design/2026-12-10-candidate-set.md) for the full key list.
+
 ### Phasing ambiguity and long-read reflex
 
 When the data does not uniquely determine a single diplotype, the output contains multiple alternatives separated by `;`. Two additional fields help clinical labs decide when orthogonal confirmation is needed:
