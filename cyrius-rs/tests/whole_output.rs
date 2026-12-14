@@ -147,7 +147,7 @@ const RECORD: &[(&str, &str)] = &[
         r#"{"strand_bias_all":false,"fuzzy_match":true,"phase_disambiguate":true,"phase_readpair":false,"#,
         r#""changepoint_hybrid":false,"het_check":false,"spacer_cn_check":false,"consistency_check":false,"#,
         r#""hmm_cnv":false,"clip_evidence":false,"d7_depth":false,"kmer_validation":false,"#,
-        r#""candidate_ranking":false,"evidence_table":false,"zone_filter":false}"#,
+        r#""candidate_ranking":false,"evidence_table":false,"zone_filter":false,"diplotype_list":false}"#,
     )),
     // By hand (item 1 of the design page): a record with a Genotype has no no-call reason.
     ("No_call", r#"null"#),
@@ -669,13 +669,14 @@ fn log_only_and_json_block_flags_change_no_output_but_their_own() {
     assert!(base_run.success, "exit status; the caller's log ends:\n{}", base_run.log_tail);
     let base = record(&base_run);
     // (flag, its field in Flags, the JSON block it fills or adds)
-    let cases: [(&str, &str, Option<&str>); 6] = [
+    let cases: [(&str, &str, Option<&str>); 7] = [
         ("--het-check", "het_check", None),
         ("--clip-evidence", "clip_evidence", None),
         ("--d7-depth", "d7_depth", None),
         ("--kmer-validation", "kmer_validation", Some("Kmer_validation")),
         ("--candidate-ranking", "candidate_ranking", Some("Candidate_ranking")),
         ("--evidence-table", "evidence_table", Some("Evidence")),
+        ("--diplotype-list", "diplotype_list", Some("Diplotype_list")),
     ];
     for (flag, field, block) in cases {
         let run = run_binary(&bam, &dir.join(format!("out_{field}")), &[flag]);
@@ -697,3 +698,83 @@ fn log_only_and_json_block_flags_change_no_output_but_their_own() {
         assert_eq!(with, without, "{flag}: the JSON apart from Flags and {block:?}");
     }
 }
+
+/// Equal JSON values: same keys in the same order, numbers within 1e-9 * |want| (relative at every size, so
+/// a tiny fit is checked as closely as a large one, and 0 equals only 0).
+fn same(got: &serde_json::Value, want: &serde_json::Value) -> bool {
+    use serde_json::Value::{Array, Number, Object};
+    match (got, want) {
+        (Number(a), Number(b)) => {
+            let (a, b) = (a.as_f64().unwrap(), b.as_f64().unwrap());
+            (a - b).abs() <= 1e-9 * b.abs()
+        }
+        (Array(a), Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same(x, y)),
+        (Object(a), Object(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|((ka, va), (kb, vb))| ka == kb && same(va, vb))
+        }
+        _ => got == want,
+    }
+}
+
+/// The diplotype list of the simulated sample: the whole block, pinned. The expected text is what the second
+/// program (`experiments/candidate-set/list_model.py`) gives for the pinned record above.
+#[test]
+fn the_diplotype_list_of_the_simulated_sample_is_the_pinned_block() {
+    let dir = std::env::temp_dir().join(format!("cyrius_whole_output_list_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("make the work folder");
+    let _work = WorkFolder(dir.clone());
+    let bam = make_bam(&dir, Kind::Good);
+    let run = run_binary(&bam, &dir.join("out_list"), &["--diplotype-list"]);
+    assert!(run.success, "exit status; the caller's log ends:\n{}", run.log_tail);
+    let rec = record(&run);
+    let want: serde_json::Value = serde_json::from_str(DIPLOTYPE_LIST).expect("the pinned block is JSON");
+    assert!(same(&rec["Diplotype_list"], &want), "got {}\nwant {}", rec["Diplotype_list"], want);
+    // The key sits after Evidence (absent here) and before the trust keys, which stay last.
+    let all = keys(&rec);
+    let at = all.iter().position(|k| *k == "Diplotype_list").expect("the key is in the record");
+    assert_eq!(&all[at..], ["Diplotype_list", "No_call", "Repair", "CN_evidence", "Structure_vote"]);
+}
+
+/// A sample without a call (no `chr22` in the header), with the flag: the block says `no_list`, and nothing
+/// else in the output changes.
+#[test]
+fn the_diplotype_list_of_a_sample_without_a_call_is_no_list() {
+    let dir = std::env::temp_dir().join(format!("cyrius_whole_output_list_no_call_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("make the work folder");
+    let _work = WorkFolder(dir.clone());
+    let bam = make_bam(&dir, Kind::NoChr22);
+    let plain = run_binary(&bam, &dir.join("out_plain"), &[]);
+    let run = run_binary(&bam, &dir.join("out_list"), &["--diplotype-list"]);
+    assert!(plain.success && run.success, "exit status; the caller's log ends:\n{}", run.log_tail);
+    assert_eq!(run.tsv, plain.tsv, "the TSV");
+    let mut with = record(&run);
+    let without = record(&plain);
+    {
+        let all = keys(&with);
+        let at = all.iter().position(|k| *k == "Diplotype_list").expect("the key is in the record");
+        assert_eq!(&all[at..], ["Diplotype_list", "No_call", "Repair", "CN_evidence", "Structure_vote"]);
+    }
+    let block = with.as_object_mut().unwrap().remove("Diplotype_list").expect("the key is in the record");
+    assert_eq!(block["Status"], "no_list");
+    let reasons: Vec<&str> = block["Reason"].as_array().unwrap().iter().map(|r| r.as_str().unwrap()).collect();
+    assert!(reasons.contains(&"total_cn") && reasons.contains(&"genotype"), "the reasons are {reasons:?}");
+    assert_eq!(with["Flags"]["diplotype_list"], serde_json::json!(true));
+    with["Flags"]["diplotype_list"] = serde_json::json!(false);
+    assert_eq!(with, without, "the record apart from Flags.diplotype_list and the block");
+}
+
+const DIPLOTYPE_LIST: &str = r#"{
+ "Status": "several_fit",
+ "Note": "exploratory; reads lost in mapping are not in the model; the caller's counts at the three read-pair sites are taken as they are; this is not a PASS; a fit is not the chance that a diplotype is right; the order of the list means nothing",
+ "Shape": "two_copies",
+ "Cut_off": 6.289308176100629e-05,
+ "Model": {"Misread": 0.0004, "Spread": 0.023, "Mixed_in_max": 0.03},
+ "Pairs_tested": 21528,
+ "Pairs_fit": 10,
+ "Fits": ["*1/*1", "*1/*27", "*1/*127", "*1/*139", "*27/*27", "*27/*127", "*27/*139", "*127/*127", "*127/*139", "*139/*139"],
+ "Sites_judged": 159,
+ "Sites_no_reads": [],
+ "No_counts": ["exon9gc"]
+}"#;

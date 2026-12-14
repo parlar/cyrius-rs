@@ -158,6 +158,9 @@ struct Cli {
 
     #[arg(long = "zone-filter", help = "[CAN CHANGE GENOTYPE OR FILTER] Compute the Evidence block and replace Filter PASS with Upstream_zone_misfit when the judged upstream zone does not fit (genotype unchanged)")]
     zone_filter: bool,
+
+    #[arg(long = "diplotype-list", help = "[JSON BLOCK ONLY] Add a Diplotype_list block to the JSON: on a plain two-copy call, every diplotype that still fits the read counts, each compared with the call (exploratory; output only; changes no call and no Filter)")]
+    diplotype_list: bool,
 }
 
 /// The effective feature flags for a parsed command line.
@@ -180,6 +183,7 @@ fn feature_flags(cli: &Cli) -> FeatureFlags {
         candidate_ranking: cli.candidate_ranking,
         evidence_table: cli.evidence_table,
         zone_filter: cli.zone_filter,
+        diplotype_list: cli.diplotype_list,
     }
 }
 
@@ -318,6 +322,44 @@ fn phase_pairs_truncated_json(truncated: Option<bool>) -> serde_json::Value {
 /// The JSON `Phase_pairs`: null when the phase step did not run, else one
 /// object per pair it counted, in the order it evaluated them. `cis` includes
 /// the anchored both-REF fragments, which `rr` reports on their own.
+/// The JSON `Diplotype_list` value for a finished call. A panic anywhere in the list code becomes `no_list`
+/// with the reason `internal_error: ...`; the call is never touched.
+fn diplotype_list_json(
+    call: &D6Call,
+    genotype: Option<&str>,
+    dstar: &HashMap<String, String>,
+    functionality: &HashMap<String, HaplotypeFunctionality>,
+) -> serde_json::Value {
+    use cyrius_rs::caller::diplotype_list as list;
+    no_list_on_panic(|| {
+        let facts = list::CallFacts {
+            view: call_view(call, genotype),
+            variants_called: call.variants_called.as_deref(),
+            raw_count: call.variant_raw_count.as_ref(),
+            uncallable: call.uncallable_target_sites.as_deref(),
+            resolved_by: call.resolved_by,
+            call_info: call.call_info.as_deref(),
+            masked: call.strand_masked.as_deref().unwrap_or(&[]),
+        };
+        list::block(&facts, &list::Tables { dstar, functionality }, &list::Settings::AGREED)
+    })
+}
+
+/// Runs the list code; a panic becomes a `no_list` block that names it.
+fn no_list_on_panic(work: impl FnOnce() -> serde_json::Value) -> serde_json::Value {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
+        Ok(block) => block,
+        Err(payload) => {
+            let msg = payload
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "unknown panic".to_string());
+            cyrius_rs::caller::diplotype_list::no_list(vec![format!("internal_error: {msg}")])
+        }
+    }
+}
+
 fn phase_pairs_json(pairs: Option<&[PairEvidence]>) -> serde_json::Value {
     match pairs {
         None => serde_json::Value::Null,
@@ -839,7 +881,7 @@ fn d6_star_caller(
             variants_called: None, cnv_group: None, genotype: None, filter: None,
             raw_star_allele: None, call_info: None, exon9_cn: None, cnv_consensus: None,
             d67_snp_call: None, d67_snp_raw: None, variant_raw_count: Some(raw_count),
-            kmer_validation: None, resolver_posterior: None, candidate_ranking: None,
+            kmer_validation: None, resolver_posterior: None, candidate_ranking: None, strand_masked: None,
             resolved_by: None, phase_pairs: None, phase_pairs_truncated: None,
             rep7_mapq0_fraction: normalized_depth.rep7_mapq0_fraction,
             uncallable_target_sites: None,
@@ -1070,7 +1112,7 @@ fn d6_star_caller(
             d67_snp_call: Some(cn_call_snp_str),
             d67_snp_raw: Some(raw_d6_cn_str),
             variant_raw_count: Some(raw_count),
-            kmer_validation: None, resolver_posterior: None, candidate_ranking: None,
+            kmer_validation: None, resolver_posterior: None, candidate_ranking: None, strand_masked: None,
             resolved_by: None, phase_pairs: None, phase_pairs_truncated: None,
             rep7_mapq0_fraction: normalized_depth.rep7_mapq0_fraction,
             uncallable_target_sites: None,
@@ -1495,6 +1537,12 @@ fn d6_star_caller(
         None
     };
 
+    // Feature: diplotype_list. The target sites a strand test emptied, for the `Masked` marks of the block.
+    // Output only: nothing below reads it.
+    let strand_masked = features.diplotype_list.then(|| {
+        cyrius_rs::caller::diplotype_list::masked_sites(&params.var_list, &var_alt_original, &var_alt_after_sba, &var_alt)
+    });
+
     let no_call_reason = final_star_allele_call.is_none().then(|| NoCallReason::NoStarAlleleCall {
         call_info: star_called.call_info.clone(),
         matched: star_matched,
@@ -1529,6 +1577,7 @@ fn d6_star_caller(
         rep7_mapq0_fraction: normalized_depth.rep7_mapq0_fraction,
         uncallable_target_sites: Some(uncallable_target_sites),
         candidate_ranking,
+        strand_masked,
         cn_evidence: Some(cn_evidence),
         high_cn_low_confidence,
         no_call_reason,
@@ -1832,6 +1881,19 @@ fn main() {
             .expect("call_json is a JSON object")
             .insert("Evidence".to_string(), ev);
     }
+    // Exploratory and output only (plan 2026-12-11-diplotype-list.md): it reads the finished call.
+    if features.diplotype_list {
+        let block = diplotype_list_json(
+            &cyp2d6_call,
+            sorted_genotype.as_deref(),
+            &call_parameters.star_combinations.dstar,
+            &haplotype_functionality,
+        );
+        call_json
+            .as_object_mut()
+            .expect("call_json is a JSON object")
+            .insert("Diplotype_list".to_string(), block);
+    }
     insert_trust_keys(&mut call_json, &cyp2d6_call);
     json_map.insert(sample_id.clone(), call_json);
     let json_output = serde_json::to_string(&json_map).unwrap();
@@ -2041,6 +2103,16 @@ mod tests {
         assert!(!feature_flags(&cli).evidence_table, "--zone-filter does not set the display flag");
         let j = feature_flags_json(&feature_flags(&cli));
         assert_eq!(j["zone_filter"], serde_json::json!(true));
+    }
+
+    #[test]
+    fn diplotype_list_flag_parses_and_is_reported() {
+        assert!(!feature_flags(&parse(&[]).unwrap()).diplotype_list);
+        let f = feature_flags(&parse(&["--diplotype-list"]).unwrap());
+        assert!(f.diplotype_list);
+        assert!(!f.evidence_table && !f.zone_filter && !f.candidate_ranking, "--diplotype-list sets no other flag");
+        assert_eq!(feature_flags_json(&f)["diplotype_list"], serde_json::json!(true));
+        assert_eq!(feature_flags_json(&feature_flags(&parse(&[]).unwrap()))["diplotype_list"], serde_json::json!(false));
     }
 
     fn empty_star_combinations() -> StarCombinations {
@@ -2415,6 +2487,29 @@ mod tests {
         assert_eq!(j0["evidence_table"], serde_json::json!(false));
     }
 
+    /// `pass_call()` has a genotype and Total_CN 4 but no CNV group, no spacer count, no variants, no counts.
+    #[test]
+    fn a_call_outside_the_scope_gives_no_list_and_is_left_as_it_was() {
+        let call = pass_call();
+        let before = format!("{call:?}");
+        let dstar = get_hap_table(data::STAR_TABLE, &[]).dstar;
+        let functionality = phenotype::load_haplotype_functionality(data::HAPLOTYPE_FUNC);
+        let block = diplotype_list_json(&call, call.genotype.as_deref(), &dstar, &functionality);
+        assert_eq!(block["Status"], "no_list");
+        assert_eq!(
+            block["Reason"],
+            serde_json::json!(["cnv_group", "spacer_cn", "consensus_missing", "variants_called_missing", "no_counts"])
+        );
+        assert_eq!(format!("{call:?}"), before);
+    }
+
+    #[test]
+    fn a_panic_in_the_list_code_gives_no_list() {
+        let block = no_list_on_panic(|| -> serde_json::Value { panic!("boom") });
+        assert_eq!(block["Status"], "no_list");
+        assert_eq!(block["Reason"], serde_json::json!(["internal_error: boom"]));
+    }
+
     #[test]
     fn call_view_takes_each_field_from_its_own_call_field() {
         // Every field gets a value no other field has, so a swap or a constant shows.
@@ -2573,7 +2668,7 @@ mod tests {
     const FLAG_CLASSES: &[(&str, &[&str])] = &[
         ("[NO EFFECT] ", &["fuzzy-match", "phase-disambiguate"]),
         ("[LOG ONLY] ", &["het-check", "clip-evidence", "d7-depth"]),
-        ("[JSON BLOCK ONLY] ", &["kmer-validation", "candidate-ranking", "evidence-table"]),
+        ("[JSON BLOCK ONLY] ", &["kmer-validation", "candidate-ranking", "evidence-table", "diplotype-list"]),
         ("[CAN CHANGE GENOTYPE OR FILTER] ", &[
             "strand-bias-all", "no-fuzzy-match", "no-phase-disambiguate", "phase-readpair",
             "changepoint-hybrid", "hmm-cnv", "spacer-cn-check", "consistency-check", "zone-filter",
@@ -2606,7 +2701,7 @@ mod tests {
         }
         let in_table: usize = FLAG_CLASSES.iter().map(|(_, flags)| flags.len()).sum();
         assert_eq!(seen, in_table, "the class table names a flag the command line does not have");
-        assert_eq!(seen, 17);
+        assert_eq!(seen, 18);
     }
 
     #[test]

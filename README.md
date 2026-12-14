@@ -279,6 +279,7 @@ These flags add **independent observations** to the output or the log without mo
 | `--d7-depth` | Per-region CYP2D7 depth profile; logs elevation/depletion signals consistent with `*36` and `*13` hybrids. Log only. |
 | `--candidate-ranking` | Adds `Candidate_ranking` (output only, uncalibrated). See the [spec](docs/superpowers/specs/2026-11-05-candidate-ranking-design.md). |
 | `--evidence-table` | Adds `Evidence`: measured against predicted per zone (output only; changes no call). Only the upstream zone (sites 74-116) is judged, and only on plain 4-copy calls. See the [spec](docs/superpowers/specs/2026-11-12-evidence-table-design.md). |
+| `--diplotype-list` | Adds `Diplotype_list`: on a plain two-copy call, every diplotype that still fits the read counts, each compared with the call (exploratory; output only; changes no call and no Filter). See the [design page](docs/design/2026-12-10-candidate-set.md). |
 
 ## Output
 

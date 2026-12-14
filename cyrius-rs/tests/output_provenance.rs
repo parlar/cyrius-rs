@@ -111,7 +111,7 @@ fn an_empty_bam_says_why_there_is_no_call() {
 }
 
 /// Every `FeatureFlags` field, in declaration order.
-const FLAG_NAMES: [&str; 15] = [
+const FLAG_NAMES: [&str; 16] = [
     "strand_bias_all",
     "fuzzy_match",
     "phase_disambiguate",
@@ -127,6 +127,7 @@ const FLAG_NAMES: [&str; 15] = [
     "candidate_ranking",
     "evidence_table",
     "zone_filter",
+    "diplotype_list",
 ];
 
 fn flags_of(record: &serde_json::Value) -> Vec<(String, bool)> {

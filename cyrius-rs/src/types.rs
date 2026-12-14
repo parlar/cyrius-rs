@@ -399,6 +399,8 @@ pub struct D6Call {
     pub uncallable_target_sites: Option<Vec<String>>,
     /// `Candidate_ranking` JSON (only with --candidate-ranking).
     pub candidate_ranking: Option<serde_json::Value>,
+    /// Target sites where a strand test emptied the alt count, as (site, test). Only with --diplotype-list.
+    pub strand_masked: Option<Vec<(String, String)>>,
     /// What the two copy-number mixtures saw (`CN_evidence`). `None` when the
     /// run ended before the mixtures ran.
     pub cn_evidence: Option<CnEvidence>,
@@ -447,6 +449,7 @@ impl D6Call {
             rep7_mapq0_fraction: None,
             uncallable_target_sites: None,
             candidate_ranking: None,
+            strand_masked: None,
             cn_evidence: None,
             high_cn_low_confidence: false,
             no_call_reason: Some(reason),
@@ -540,4 +543,6 @@ pub struct FeatureFlags {
     pub evidence_table: bool,
     /// Replace Filter PASS with `Upstream_zone_misfit` when the judged upstream zone does not fit
     pub zone_filter: bool,
+    /// Add a `Diplotype_list` block to the JSON: every diplotype that still fits the read counts (output only)
+    pub diplotype_list: bool,
 }

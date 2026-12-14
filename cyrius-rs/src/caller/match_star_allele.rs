@@ -1187,7 +1187,7 @@ mod tests {
             strand_bias_all: false, fuzzy_match: false, phase_disambiguate: false,
             phase_readpair: false, changepoint_hybrid: false, het_check: false,
             spacer_cn_check: false, consistency_check: false, hmm_cnv: false,
-            clip_evidence: false, d7_depth: false, kmer_validation: false, candidate_ranking: false, evidence_table: false, zone_filter: false,
+            clip_evidence: false, d7_depth: false, kmer_validation: false, candidate_ranking: false, evidence_table: false, zone_filter: false, diplotype_list: false,
         };
         let na19920 = obs(&["g.42126611C>G", "g.42126611C>G", "g.42129130C>G", "g.42129130C>G",
                             "g.42129754G>A", "g.42129754G>A", "g.42130692G>A", "g.42130692G>A"]);
@@ -1229,7 +1229,7 @@ mod tests {
             strand_bias_all: false, fuzzy_match: true, phase_disambiguate: false,
             phase_readpair: false, changepoint_hybrid: false, het_check: false,
             spacer_cn_check: false, consistency_check: false, hmm_cnv: false,
-            clip_evidence: false, d7_depth: false, kmer_validation: false, candidate_ranking: false, evidence_table: false, zone_filter: false,
+            clip_evidence: false, d7_depth: false, kmer_validation: false, candidate_ranking: false, evidence_table: false, zone_filter: false, diplotype_list: false,
         };
         let vars = obs(&["g.42127941G>A", "g.42129075C>T", "g.42130715C>T"]);
         let call = match_star(&mut vars.clone(), &obs(&["g.42128945C>T"]), "cn2", Some(2), &c, &exon9, None, None, &features);
@@ -1729,7 +1729,7 @@ mod tests {
             strand_bias_all: false, fuzzy_match: false, phase_disambiguate: false,
             phase_readpair: false, changepoint_hybrid: false, het_check: false,
             spacer_cn_check: false, consistency_check: false, hmm_cnv: false,
-            clip_evidence: false, d7_depth: false, kmer_validation: false, candidate_ranking: false, evidence_table: false, zone_filter: false,
+            clip_evidence: false, d7_depth: false, kmer_validation: false, candidate_ranking: false, evidence_table: false, zone_filter: false, diplotype_list: false,
         };
         let d = dic(&[("g.A_g.A_g.B", &["*1_*2_*3"]), ("g.A_g.B_g.B", &["*1_*2_*3"]), ("g.C_g.D", &["*1_*2_*4"])]);
         let c = every_table(&d);
