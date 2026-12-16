@@ -1,0 +1,159 @@
+diff --git a/README.md b/README.md
+index 13fdce2..16c2d8f 100644
+--- a/README.md
++++ b/README.md
+@@ -280,6 +280,7 @@ These flags add **independent observations** to the output or the log without mo
+ | `--candidate-ranking` | Adds `Candidate_ranking` (output only, uncalibrated). See the [spec](docs/superpowers/specs/2026-11-05-candidate-ranking-design.md). |
+ | `--evidence-table` | Adds `Evidence`: measured against predicted per zone (output only; changes no call). Only the upstream zone (sites 74-116) is judged, and only on plain 4-copy calls. See the [spec](docs/superpowers/specs/2026-11-12-evidence-table-design.md). |
+ | `--diplotype-list` | Adds `Diplotype_list`: on a plain two-copy call, every diplotype that still fits the read counts, each compared with the call (exploratory; output only; changes no call and no Filter). See the [design page](docs/design/2026-12-10-candidate-set.md). |
++| `--split-filter` | Adds `Data_filter` and `Genotype_filter`: every data-quality filter that was set, and every reason why matching against the star-allele definitions did not by itself give the diplotype (output only; changes no call and no Filter). See [below](#data-filter-and-genotype-filter---split-filter). |
+ 
+ ## Output
+ 
+@@ -304,10 +305,20 @@ sample123    *1/*4      PASS     0.96 (HIGH)    1.0              Intermediate Me
+ | `Unknown_sites_unmatched` | The sample had uncallable target sites and no star-table entry fit even treating them as unknown; the answer comes from the retry/fuzzy fallback, which treats them as absent. Never `PASS`. |
+ | `Multimapper_depleted` | The header shows a step that drops multi-mapped reads; replaces PASS, `Fuzzy_match`, `Unknown_sites_unmatched` or `Unknown_sites_resolved`. |
+ | `Spacer_CN_inconsistent`, consistency-check values | Only with `--spacer-cn-check` / `--consistency-check`. |
++| `Upstream_zone_misfit` | Only with `--zone-filter`: the judged upstream zone does not fit the call; replaces PASS. |
+ | `None` (null) | No call. The JSON key `No_call` says why. |
+ 
+ The confidence score (0–1) is a weighted combination of six quality signals: depth quality, CN rounding quality, match quality, variant completeness, variant specificity, and D6/D7 SNP ratio consistency. Labels: HIGH (≥0.85), MEDIUM (0.50–0.84), LOW (<0.50).
+ 
++### Data filter and genotype filter (`--split-filter`)
++
++`Filter` holds one value, and it can be `PASS` although a later step chose between several matching diplotypes. With `--split-filter` the JSON also gets two fields that keep data quality and genotype apart, much as VCF keeps `FILTER` (per site) apart from `FT` (per sample genotype). Each is `PASS`, or every filter that was set, joined by `;`. Both are `null` for a no-call. The flag changes no call, no `Filter`, no `Confidence` and no TSV column. It does not give a genotype quality (GQ).
++
++- **`Data_filter`**: is the quality of the read and copy-number data good enough to support a call? The values, in this order: `LowQ_high_CN`, `Unknown_sites_unmatched`, `Unknown_sites_resolved`, `Copy_added_to_match` (one copy of a variant was added to get a match; see `Repair`), `Spacer_CN_inconsistent`, the consistency-check values, `LowQ_coverage_MAD`, `Multimapper_depleted`, `Upstream_zone_misfit`, `Header_unreadable` and `Evidence_error` (a check could not run). The spacer, consistency and zone values need their own flags. They are shown here also on calls whose `Filter` they cannot replace.
++- **`Genotype_filter`**: did matching against the star-allele definitions leave one diplotype? The values, in this order: `More_than_one_possible_genotype`, `Not_assigned_to_haplotypes`, `Fuzzy_match`, `Chosen_by_frequency` (diplotypes with a rare allele were dropped because a common one matched too), `Chosen_by_rule` (a `*68` call: the last matching candidate was taken), `Chosen_by_reads` (read-backed phasing or the likelihood resolver chose), and `Unknown_route` (should never appear).
++
++Report a call only when both fields are `PASS`. Two `PASS` values are not evidence that the call is correct: reads lost to mismapping are not seen by any of these checks, and some steps are not marked, for example the fixed rules for which copies sit on the same chromosome, calls taken straight from the CNV group (such as `*5/*5`), and low-confidence copy counts that were rounded down. The [design page](docs/design/2026-12-16-split-filter.md), section 9, lists the known gaps, with measured numbers.
++
+ ### Diplotype list (`--diplotype-list`)
+ 
+ With `--diplotype-list` the JSON gets a `Diplotype_list` block. It lists every diplotype from the star table that still fits the read counts, and compares each one with the call. It is exploratory and output only: it changes no call, no Filter and no TSV column. A diplotype on the list is not a PASS, and a fit is not the chance that it is right.
+diff --git a/cyrius-rs/src/caller/match_star_allele.rs b/cyrius-rs/src/caller/match_star_allele.rs
+index e6ce2bd..6e88e0e 100644
+--- a/cyrius-rs/src/caller/match_star_allele.rs
++++ b/cyrius-rs/src/caller/match_star_allele.rs
+@@ -1179,7 +1179,7 @@ mod tests {
+             strand_bias_all: false, fuzzy_match: true, phase_disambiguate: false,
+             phase_readpair: false, changepoint_hybrid: false, het_check: false,
+             spacer_cn_check: false, consistency_check: false, hmm_cnv: false,
+-            clip_evidence: false, d7_depth: false, kmer_validation: false, candidate_ranking: false, evidence_table: false, zone_filter: false, diplotype_list: false,
++            clip_evidence: false, d7_depth: false, kmer_validation: false, candidate_ranking: false, evidence_table: false, zone_filter: false, diplotype_list: false, split_filter: false,
+         };
+         let (exon9_site, r296c, splice, s486t, p34s) =
+             ("g.42126611C>G", "g.42127941G>A", "g.42128945C>T", "g.42129130C>G", "g.42130692G>A");
+@@ -1254,7 +1254,7 @@ mod tests {
+             strand_bias_all: false, fuzzy_match: false, phase_disambiguate: false,
+             phase_readpair: false, changepoint_hybrid: false, het_check: false,
+             spacer_cn_check: false, consistency_check: false, hmm_cnv: false,
+-            clip_evidence: false, d7_depth: false, kmer_validation: false, candidate_ranking: false, evidence_table: false, zone_filter: false, diplotype_list: false,
++            clip_evidence: false, d7_depth: false, kmer_validation: false, candidate_ranking: false, evidence_table: false, zone_filter: false, diplotype_list: false, split_filter: false,
+         };
+         let na19920 = obs(&["g.42126611C>G", "g.42126611C>G", "g.42129130C>G", "g.42129130C>G",
+                             "g.42129754G>A", "g.42129754G>A", "g.42130692G>A", "g.42130692G>A"]);
+@@ -1296,7 +1296,7 @@ mod tests {
+             strand_bias_all: false, fuzzy_match: true, phase_disambiguate: false,
+             phase_readpair: false, changepoint_hybrid: false, het_check: false,
+             spacer_cn_check: false, consistency_check: false, hmm_cnv: false,
+-            clip_evidence: false, d7_depth: false, kmer_validation: false, candidate_ranking: false, evidence_table: false, zone_filter: false, diplotype_list: false,
++            clip_evidence: false, d7_depth: false, kmer_validation: false, candidate_ranking: false, evidence_table: false, zone_filter: false, diplotype_list: false, split_filter: false,
+         };
+         let vars = obs(&["g.42127941G>A", "g.42129075C>T", "g.42130715C>T"]);
+         let call = match_star(&mut vars.clone(), &obs(&["g.42128945C>T"]), "cn2", Some(2), &c, &exon9, None, None, &features);
+@@ -1796,7 +1796,7 @@ mod tests {
+             strand_bias_all: false, fuzzy_match: false, phase_disambiguate: false,
+             phase_readpair: false, changepoint_hybrid: false, het_check: false,
+             spacer_cn_check: false, consistency_check: false, hmm_cnv: false,
+-            clip_evidence: false, d7_depth: false, kmer_validation: false, candidate_ranking: false, evidence_table: false, zone_filter: false, diplotype_list: false,
++            clip_evidence: false, d7_depth: false, kmer_validation: false, candidate_ranking: false, evidence_table: false, zone_filter: false, diplotype_list: false, split_filter: false,
+         };
+         let d = dic(&[("g.A_g.A_g.B", &["*1_*2_*3"]), ("g.A_g.B_g.B", &["*1_*2_*3"]), ("g.C_g.D", &["*1_*2_*4"])]);
+         let c = every_table(&d);
+diff --git a/cyrius-rs/src/main.rs b/cyrius-rs/src/main.rs
+index 2c6b0c6..f4a6730 100644
+--- a/cyrius-rs/src/main.rs
++++ b/cyrius-rs/src/main.rs
+@@ -161,6 +161,9 @@ struct Cli {
+ 
+     #[arg(long = "diplotype-list", help = "[JSON BLOCK ONLY] Add a Diplotype_list block to the JSON: on a plain two-copy call, every diplotype that still fits the read counts, each compared with the call (exploratory; output only; changes no call and no Filter)")]
+     diplotype_list: bool,
++
++    #[arg(long = "split-filter", help = "[JSON BLOCK ONLY] Add Data_filter and Genotype_filter to the JSON: every data-quality filter that was set, and every reason why matching against the star-allele definitions did not by itself give the diplotype (output only; changes no call and no Filter)")]
++    split_filter: bool,
+ }
+ 
+ /// The effective feature flags for a parsed command line.
+@@ -184,6 +187,7 @@ fn feature_flags(cli: &Cli) -> FeatureFlags {
+         evidence_table: cli.evidence_table,
+         zone_filter: cli.zone_filter,
+         diplotype_list: cli.diplotype_list,
++        split_filter: cli.split_filter,
+     }
+ }
+ 
+@@ -622,6 +626,23 @@ fn apply_data_checks(
+     filter
+ }
+ 
++/// Adds the two fields of `--split-filter`. The Evidence block counts only with `--zone-filter`, as for the `Filter`.
++fn insert_split_filter(
++    call_json: &mut serde_json::Value,
++    call: &D6Call,
++    features: &FeatureFlags,
++    header_drops_multimappers: Option<bool>,
++    evidence: Option<&serde_json::Value>,
++) {
++    use cyrius_rs::caller::split_filter;
++    let zone_evidence = evidence.filter(|_| features.zone_filter);
++    let data = split_filter::data_filter(call, MAD_THRESHOLD, header_drops_multimappers, zone_evidence);
++    let genotype = split_filter::genotype_filter(call);
++    let record = call_json.as_object_mut().expect("call_json is a JSON object");
++    record.insert("Data_filter".to_string(), serde_json::json!(data));
++    record.insert("Genotype_filter".to_string(), serde_json::json!(genotype));
++}
++
+ /// Whether a step that turned the `;`-joined call `before` into `after`
+ /// narrowed it, i.e. left fewer options.
+ fn narrows_call(before: &str, after: &str) -> bool {
+@@ -1485,7 +1506,7 @@ fn d6_star_caller(
+             filter,
+             spacer.is_some(),
+             features.consistency_check.then_some(run_consistency),
+-            false, // Task 4 passes the flag
++            features.split_filter,
+             &mut filter_facts,
+         );
+         if let (Some((expected, observed)), "Spacer_CN_inconsistent") = (spacer, filter.as_str()) {
+@@ -1883,7 +1904,7 @@ fn main() {
+             .expect("call_json is a JSON object")
+             .insert("Candidate_ranking".to_string(), cr);
+     }
+-    if let Some(ev) = evidence {
++    if let Some(ev) = evidence.clone() {
+         call_json
+             .as_object_mut()
+             .expect("call_json is a JSON object")
+@@ -1902,6 +1923,10 @@ fn main() {
+             .expect("call_json is a JSON object")
+             .insert("Diplotype_list".to_string(), block);
+     }
++    // Output only (plan 2026-12-16-split-filter.md): it reads the finished call.
++    if features.split_filter {
++        insert_split_filter(&mut call_json, &cyp2d6_call, &features, header_drops_multimappers, evidence.as_ref());
++    }
+     insert_trust_keys(&mut call_json, &cyp2d6_call);
+     json_map.insert(sample_id.clone(), call_json);
+     let json_output = serde_json::to_string(&json_map).unwrap();
+diff --git a/cyrius-rs/src/types.rs b/cyrius-rs/src/types.rs
+index b7246e8..2c3f703 100644
+--- a/cyrius-rs/src/types.rs
++++ b/cyrius-rs/src/types.rs
+@@ -575,4 +575,6 @@ pub struct FeatureFlags {
+     pub zone_filter: bool,
+     /// Add a `Diplotype_list` block to the JSON: every diplotype that still fits the read counts (output only)
+     pub diplotype_list: bool,
++    /// Add `Data_filter` and `Genotype_filter` to the JSON (output only)
++    pub split_filter: bool,
+ }

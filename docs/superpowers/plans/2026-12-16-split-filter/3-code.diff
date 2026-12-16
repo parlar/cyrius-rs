@@ -1,0 +1,60 @@
+diff --git a/cyrius-rs/src/caller/split_filter.rs b/cyrius-rs/src/caller/split_filter.rs
+index 96cd97d..1e90825 100644
+--- a/cyrius-rs/src/caller/split_filter.rs
++++ b/cyrius-rs/src/caller/split_filter.rs
+@@ -24,14 +24,51 @@ pub fn data_filter(
+     header_drops_multimappers: Option<bool>,
+     zone_evidence: Option<&serde_json::Value>,
+ ) -> Option<String> {
+-    let _ = (call, mad_threshold, header_drops_multimappers, zone_evidence);
+-    Some(joined(Vec::new()))
++    call.genotype.as_ref()?;
++    let facts = &call.filter_facts;
++    let mut reasons: Vec<&str> = Vec::new();
++    let mut add = |fires: bool, reason: &'static str| if fires { reasons.push(reason) };
++    add(call.high_cn_low_confidence, "LowQ_high_CN");
++    add(facts.unknown_sites_unmatched, "Unknown_sites_unmatched");
++    add(facts.unknown_sites_ambiguous, "Unknown_sites_resolved");
++    add(call.repair.is_some(), "Copy_added_to_match");
++    add(facts.spacer_cn_inconsistent, "Spacer_CN_inconsistent");
++    reasons.extend(facts.consistency_flags.iter().map(String::as_str));
++    let mut add = |fires: bool, reason: &'static str| if fires { reasons.push(reason) };
++    add(call.coverage_mad > mad_threshold, "LowQ_coverage_MAD");
++    add(header_drops_multimappers == Some(true), "Multimapper_depleted");
++    add(zone_evidence.is_some_and(zone_misfit), evidence::ZONE_FILTER_LABEL);
++    add(header_drops_multimappers.is_none(), "Header_unreadable");
++    add(zone_evidence.is_some_and(|block| block["status"] == "error"), "Evidence_error");
++    Some(joined(reasons))
++}
++
++/// Whether the zone filter would take `PASS` away on this Evidence block. It asks the rule itself.
++fn zone_misfit(block: &serde_json::Value) -> bool {
++    evidence::zone_filter(Some("PASS".to_string()), block).as_deref() != Some("PASS")
+ }
+ 
+ /// The JSON `Genotype_filter`; `None` for a no-call.
+ pub fn genotype_filter(call: &D6Call) -> Option<String> {
+-    let _ = call;
+-    Some(joined(Vec::new()))
++    let text = call.genotype.as_deref()?;
++    let info = call.call_info.as_deref().unwrap_or("");
++    let choices = call.filter_facts.choices;
++    let fuzzy = info.starts_with("fuzzy_match");
++    let known_info = fuzzy
++        || matches!(info, "unique_match" | "unique_star" | "more_than_one_match")
++        || (info == "pick_common_allele" && (choices.by_frequency || choices.by_rule));
++    let known_step = matches!(call.resolved_by, None | Some("fragment_phase" | "resolver"));
++    let several = text.contains(';');
++    let mut reasons: Vec<&str> = Vec::new();
++    let mut add = |fires: bool, reason: &'static str| if fires { reasons.push(reason) };
++    add(several, "More_than_one_possible_genotype");
++    add(!several && !text.contains('/'), "Not_assigned_to_haplotypes");
++    add(fuzzy, "Fuzzy_match");
++    add(choices.by_frequency, "Chosen_by_frequency");
++    add(choices.by_rule, "Chosen_by_rule");
++    add(choices.by_reads || call.resolved_by.is_some(), "Chosen_by_reads");
++    add(!known_info || !known_step, UNKNOWN_ROUTE);
++    Some(joined(reasons))
+ }
+ 
+ #[cfg(test)]

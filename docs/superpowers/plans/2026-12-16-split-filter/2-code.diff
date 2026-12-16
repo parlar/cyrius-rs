@@ -1,0 +1,418 @@
+diff --git a/cyrius-rs/src/caller/consistency.rs b/cyrius-rs/src/caller/consistency.rs
+index 1574a99..9f9fecb 100644
+--- a/cyrius-rs/src/caller/consistency.rs
++++ b/cyrius-rs/src/caller/consistency.rs
+@@ -23,6 +23,49 @@ pub struct ConsistencyResult {
+     pub crossing_flag: Option<String>,
+ }
+ 
++impl ConsistencyResult {
++    /// Every label that fired, in the order of the checks. The first one is the `Filter` value.
++    pub fn flags(&self) -> Vec<String> {
++        [&self.crossing_flag, &self.conversion_map_flag, &self.mismatch_flag, &self.balance_flag]
++            .into_iter()
++            .flatten()
++            .cloned()
++            .collect()
++    }
++}
++
++// --- Spacer copy number ---
++
++/// `total_cn - spacer_cn` of each CNV group; `None` for the groups the check skips (plain star68, star13 shapes).
++fn expected_spacer_difference(cnvtag: &str) -> Option<u32> {
++    match cnvtag {
++        "cn2" => Some(2),
++        "cn3" => Some(3),
++        "cn4" => Some(4),
++        "cn5" => Some(5),
++        "cn6" => Some(6),
++        "star5" => Some(1),
++        "star5_star5" => Some(0),
++        "exon9hyb" | "exon9hyb_exon9hyb"
++        | "exon9hyb_exon9hyb_exon9hyb"
++        | "exon9hyb_exon9hyb_exon9hyb_exon9hyb" => Some(2),
++        "exon9hyb_star5" => Some(1),
++        "dup_exon9hyb" | "dup_star68" => Some(3),
++        "exon9hyb_star68" => Some(2),
++        "star68_star68" | "star68_star68_star68"
++        | "star68_star68_star68_star68" => Some(2),
++        _ => None,
++    }
++}
++
++/// The expected and the observed `total_cn - spacer_cn` when they differ. `None` when they agree, when there is
++/// no spacer copy number, and for a CNV group that the check skips.
++pub fn spacer_misfit(cnvtag: &str, total_cn: u32, spacer_cn: Option<u32>) -> Option<(u32, u32)> {
++    let expected = expected_spacer_difference(cnvtag)?;
++    let observed = total_cn.saturating_sub(spacer_cn?);
++    (observed != expected).then_some((expected, observed))
++}
++
+ // --- Gene Conversion Map ---
+ 
+ const WINDOW_SIZE: usize = 5;
+@@ -36,6 +79,7 @@ pub fn check_conversion_map(
+     snp_d6: &[usize],
+     snp_d7: &[usize],
+     cnvtag: &str,
++    quiet: bool,
+ ) -> Option<String> {
+     let n = snp_d6.len().min(snp_d7.len());
+     if n < WINDOW_SIZE {
+@@ -81,10 +125,12 @@ pub fn check_conversion_map(
+     let is_chimeric = d6_windows >= MIN_WINDOWS_FOR_CALL && d7_windows >= MIN_WINDOWS_FOR_CALL;
+ 
+     if cnvtag == "cn2" && is_chimeric {
+-        log::info!(
+-            "conversion_map: chimeric pattern in cn2 (D6={}, D7={}, total={})",
+-            d6_windows, d7_windows, total_windows,
+-        );
++        if !quiet {
++            log::info!(
++                "conversion_map: chimeric pattern in cn2 (D6={}, D7={}, total={})",
++                d6_windows, d7_windows, total_windows,
++            );
++        }
+         return Some("Conversion_map_chimeric_in_cn2".to_string());
+     }
+ 
+@@ -108,6 +154,7 @@ pub fn check_allele_mismatch(
+     var_ref: &[usize],
+     var_list: &[String],
+     star_combinations: &StarCombinations,
++    quiet: bool,
+ ) -> (Option<f64>, Option<String>) {
+     // Parse alleles from genotype like "*1/*2" or "*36+*10/*41"
+     let alleles = parse_alleles(genotype);
+@@ -160,10 +207,12 @@ pub fn check_allele_mismatch(
+     let rate = n_contradictions as f64 / n_checked as f64;
+ 
+     if rate > MISMATCH_RATE_THRESHOLD {
+-        log::info!(
+-            "allele_mismatch: {}/{} defining variants contradicted (rate={:.2}) for genotype '{}'",
+-            n_contradictions, n_checked, rate, genotype,
+-        );
++        if !quiet {
++            log::info!(
++                "allele_mismatch: {}/{} defining variants contradicted (rate={:.2}) for genotype '{}'",
++                n_contradictions, n_checked, rate, genotype,
++            );
++        }
+         (
+             Some(rate),
+             Some(format!("Allele_mismatch_rate_{:.0}pct", rate * 100.0)),
+@@ -208,6 +257,7 @@ const BALANCE_DEVIATION_THRESHOLD: f64 = 0.30;
+ 
+ /// Check VAF balance at defining variant positions for cn2 samples.
+ /// For cn2 het sites, expected VAF ~0.5. Returns mean absolute deviation.
++#[allow(clippy::too_many_arguments)] // `quiet` is the eighth
+ pub fn check_allele_balance(
+     genotype: &str,
+     var_alt: &[usize],
+@@ -216,6 +266,7 @@ pub fn check_allele_balance(
+     star_combinations: &StarCombinations,
+     cnvtag: &str,
+     total_cn: u32,
++    quiet: bool,
+ ) -> (Option<f64>, Option<String>) {
+     // Only meaningful for cn2 (diploid, no structural variants)
+     if cnvtag != "cn2" || total_cn != 4 {
+@@ -288,11 +339,13 @@ pub fn check_allele_balance(
+     let mean_dev = deviations.iter().sum::<f64>() / deviations.len() as f64;
+ 
+     if mean_dev > BALANCE_DEVIATION_THRESHOLD {
+-        log::info!(
+-            "allele_balance: mean VAF deviation={:.3} ({} sites) for genotype '{}' — \
+-             expected ~0.5 for cn2",
+-            mean_dev, deviations.len(), genotype,
+-        );
++        if !quiet {
++            log::info!(
++                "allele_balance: mean VAF deviation={:.3} ({} sites) for genotype '{}' — \
++                 expected ~0.5 for cn2",
++                mean_dev, deviations.len(), genotype,
++            );
++        }
+         (
+             Some(mean_dev),
+             Some(format!("Allele_balance_deviation_{:.0}pct", mean_dev * 100.0)),
+@@ -317,9 +370,10 @@ const CROSSING_MIN_READS: usize = 50;
+ pub fn check_crossing_fraction(
+     crossing: &CrossingStats,
+     cnvtag: &str,
++    quiet: bool,
+ ) -> Option<String> {
+     let total = crossing.n_consistent + crossing.n_crossing;
+-    if total >= CROSSING_MIN_READS {
++    if total >= CROSSING_MIN_READS && !quiet {
+         log::info!(
+             "crossing_fraction: {:.4} ({}/{}) for CNV group '{}'",
+             crossing.crossing_fraction, crossing.n_crossing, total, cnvtag,
+@@ -329,7 +383,8 @@ pub fn check_crossing_fraction(
+     None
+ }
+ 
+-/// Run all consistency checks and return combined result.
++/// Run all consistency checks and return combined result. With `quiet` the checks write no log line: that is for
++/// `--split-filter`, which also runs them on calls whose `Filter` they cannot replace.
+ pub fn run_consistency_checks(
+     snp_d6: &[usize],
+     snp_d7: &[usize],
+@@ -341,22 +396,23 @@ pub fn run_consistency_checks(
+     genotype: Option<&str>,
+     star_combinations: &StarCombinations,
+     crossing: &CrossingStats,
++    quiet: bool,
+ ) -> ConsistencyResult {
+-    let conversion_map_flag = check_conversion_map(snp_d6, snp_d7, cnvtag);
++    let conversion_map_flag = check_conversion_map(snp_d6, snp_d7, cnvtag, quiet);
+ 
+     let (mismatch_rate, mismatch_flag) = if let Some(geno) = genotype {
+-        check_allele_mismatch(geno, var_alt, var_ref, var_list, star_combinations)
++        check_allele_mismatch(geno, var_alt, var_ref, var_list, star_combinations, quiet)
+     } else {
+         (None, None)
+     };
+ 
+     let (balance_deviation, balance_flag) = if let Some(geno) = genotype {
+-        check_allele_balance(geno, var_alt, var_ref, var_list, star_combinations, cnvtag, total_cn)
++        check_allele_balance(geno, var_alt, var_ref, var_list, star_combinations, cnvtag, total_cn, quiet)
+     } else {
+         (None, None)
+     };
+ 
+-    let crossing_flag = check_crossing_fraction(crossing, cnvtag);
++    let crossing_flag = check_crossing_fraction(crossing, cnvtag, quiet);
+ 
+     ConsistencyResult {
+         conversion_map_flag,
+diff --git a/cyrius-rs/src/main.rs b/cyrius-rs/src/main.rs
+index 0cea151..d7c0191 100644
+--- a/cyrius-rs/src/main.rs
++++ b/cyrius-rs/src/main.rs
+@@ -593,6 +593,35 @@ fn insert_trust_keys(call_json: &mut serde_json::Value, call: &D6Call) {
+     record.insert("Structure_vote".to_string(), structure_vote_json(call));
+ }
+ 
++/// The `Filter` values that `--spacer-cn-check` and `--consistency-check` may replace.
++fn checks_may_replace(filter: &str) -> bool {
++    matches!(filter, "PASS" | "Fuzzy_match" | "Unknown_sites_unmatched" | "Unknown_sites_resolved")
++}
++
++/// The `Filter` after `--spacer-cn-check` and `--consistency-check`: the first failed check replaces a `Filter` that
++/// they may replace. Every failed check goes into `facts` for `--split-filter`. `consistency` runs the consistency
++/// checks, quiet or not; without `split_filter` it is called only when its answer can change the `Filter`.
++fn apply_data_checks(
++    mut filter: String,
++    spacer_misfit: bool,
++    consistency: Option<impl FnOnce(bool) -> Vec<String>>,
++    split_filter: bool,
++    facts: &mut FilterFacts,
++) -> String {
++    facts.spacer_cn_inconsistent = spacer_misfit;
++    if spacer_misfit && checks_may_replace(&filter) {
++        filter = "Spacer_CN_inconsistent".to_string();
++    }
++    let replaces = checks_may_replace(&filter);
++    if let Some(run) = consistency.filter(|_| replaces || split_filter) {
++        facts.consistency_flags = run(!replaces);
++        if let (true, Some(first)) = (replaces, facts.consistency_flags.first()) {
++            filter = first.clone();
++        }
++    }
++    filter
++}
++
+ /// Whether a step that turned the `;`-joined call `before` into `after`
+ /// narrowed it, i.e. left fewer options.
+ fn narrows_call(before: &str, after: &str) -> bool {
+@@ -890,6 +919,7 @@ fn d6_star_caller(
+             no_call_reason: Some(reason),
+             repair: None,
+             structure_vote: None,
++            filter_facts: FilterFacts::default(),
+         };
+     }
+ 
+@@ -1121,6 +1151,7 @@ fn d6_star_caller(
+             no_call_reason: Some(NoCallReason::CnvGroupNotReportable { tag: cnvtag.clone() }),
+             repair: None,
+             structure_vote: Some(structure_vote),
++            filter_facts: FilterFacts::default(),
+         };
+     }
+ 
+@@ -1418,77 +1449,53 @@ fn d6_star_caller(
+         }
+     }
+ 
+-    // Feature: spacer_cn_check — flag calls where spacer CN is inconsistent with CNV group
+-    // total_cn - spacer_cn = D6 exon9 copy number. Expected values per CNV group:
+-    //   cn2=2, cn3=3, cn4=4, cn5=5, cn6=6
+-    //   star5=1, star5_star5=0
+-    //   exon9hyb=2, exon9hyb_exon9hyb=2, exon9hyb_exon9hyb_exon9hyb=2
+-    //   dup_exon9hyb=3, dup_star68=3
+-    //   star68: skip (variable, 1 or 2)
+-    //   star13/star13intron1 variants: skip (insufficient data)
+-    if features.spacer_cn_check {
+-        if let Some(ref filter) = genotype_filter {
+-            if filter == "PASS" || filter == "Fuzzy_match" || filter == "Unknown_sites_unmatched" || filter == "Unknown_sites_resolved" {
+-                if let Some(sp_cn) = raw_cn_call.spacer_cn {
+-                    let expected_diff: Option<u32> = match cnvtag_str.as_str() {
+-                        "cn2" => Some(2),
+-                        "cn3" => Some(3),
+-                        "cn4" => Some(4),
+-                        "cn5" => Some(5),
+-                        "cn6" => Some(6),
+-                        "star5" => Some(1),
+-                        "star5_star5" => Some(0),
+-                        "exon9hyb" | "exon9hyb_exon9hyb"
+-                        | "exon9hyb_exon9hyb_exon9hyb"
+-                        | "exon9hyb_exon9hyb_exon9hyb_exon9hyb" => Some(2),
+-                        "exon9hyb_star5" => Some(1),
+-                        "dup_exon9hyb" | "dup_star68" => Some(3),
+-                        "exon9hyb_star68" => Some(2),
+-                        "star68_star68" | "star68_star68_star68"
+-                        | "star68_star68_star68_star68" => Some(2),
+-                        _ => None, // star68, star13 variants — skip
+-                    };
+-                    if let Some(expected) = expected_diff {
+-                        let observed = total_cn.saturating_sub(sp_cn);
+-                        if observed != expected {
+-                            log::info!(
+-                                "spacer_cn_check: inconsistent — CNV group '{}' expects \
+-                                 total_cn - spacer_cn = {}, got {} - {} = {}, flagging as uncertain",
+-                                cnvtag_str, expected, total_cn, sp_cn, observed,
+-                            );
+-                            genotype_filter = Some("Spacer_CN_inconsistent".to_string());
+-                        }
+-                    }
+-                }
+-            }
+-        }
+-    }
+-
+-    // Feature: consistency_check — post-hoc validation of the final call
+-    if features.consistency_check {
+-        if let Some(ref filter) = genotype_filter {
+-            if filter == "PASS" || filter == "Fuzzy_match" || filter == "Unknown_sites_unmatched" || filter == "Unknown_sites_resolved" {
+-                let consistency = cyrius_rs::caller::consistency::run_consistency_checks(
+-                    &snp_d6, &snp_d7,
+-                    &var_alt, &var_ref, &params.var_list,
+-                    &cnvtag_str, total_cn,
+-                    final_star_allele_call.as_deref(),
+-                    &params.star_combinations,
+-                    &snp_crossing,
+-                );
++    // What `--split-filter` shows beside the Filter.
++    let mut filter_facts = FilterFacts {
++        unknown_sites_unmatched: star_called.unknown_sites_unmatched,
++        unknown_sites_ambiguous: star_called.unknown_sites_ambiguous,
++        choices: star_called.choices,
++        ..FilterFacts::default()
++    };
+ 
+-                // Pick the first failing check to use as the filter
+-                if let Some(ref flag) = consistency.crossing_flag {
+-                    genotype_filter = Some(flag.clone());
+-                } else if let Some(ref flag) = consistency.conversion_map_flag {
+-                    genotype_filter = Some(flag.clone());
+-                } else if let Some(ref flag) = consistency.mismatch_flag {
+-                    genotype_filter = Some(flag.clone());
+-                } else if let Some(ref flag) = consistency.balance_flag {
+-                    genotype_filter = Some(flag.clone());
+-                }
+-            }
++    // Features: spacer_cn_check — flag calls where spacer CN is inconsistent with CNV group
++    // (`consistency::spacer_misfit` holds the expected values); consistency_check — post-hoc validation of the
++    // final call.
++    if let Some(filter) = genotype_filter.take() {
++        use cyrius_rs::caller::consistency;
++        let spacer = if features.spacer_cn_check {
++            consistency::spacer_misfit(&cnvtag_str, total_cn, raw_cn_call.spacer_cn)
++        } else {
++            None
++        };
++        // Two of the consistency checks need one diplotype. A Filter that they may replace always has one.
++        let one_diplotype = final_star_allele_call.as_deref().filter(|call| call.contains('/') && !call.contains(';'));
++        let run_consistency = |quiet: bool| {
++            consistency::run_consistency_checks(
++                &snp_d6, &snp_d7,
++                &var_alt, &var_ref, &params.var_list,
++                &cnvtag_str, total_cn,
++                one_diplotype,
++                &params.star_combinations,
++                &snp_crossing,
++                quiet,
++            )
++            .flags()
++        };
++        let filter = apply_data_checks(
++            filter,
++            spacer.is_some(),
++            features.consistency_check.then_some(run_consistency),
++            false, // Task 4 passes the flag
++            &mut filter_facts,
++        );
++        if let (Some((expected, observed)), "Spacer_CN_inconsistent") = (spacer, filter.as_str()) {
++            log::info!(
++                "spacer_cn_check: inconsistent — CNV group '{}' expects \
++                 total_cn - spacer_cn = {}, got {} - {} = {}, flagging as uncertain",
++                cnvtag_str, expected, total_cn, raw_cn_call.spacer_cn.unwrap_or(0), observed,
++            );
+         }
++        genotype_filter = Some(filter);
+     }
+ 
+     // Feature: candidate_ranking. Output only (spec 2026-11-05-candidate-ranking-design.md).
+@@ -1583,6 +1590,7 @@ fn d6_star_caller(
+         no_call_reason,
+         repair: star_called.repair,
+         structure_vote: Some(structure_vote),
++        filter_facts,
+     }
+ }
+ 
+diff --git a/cyrius-rs/src/types.rs b/cyrius-rs/src/types.rs
+index a6d9f9d..b7246e8 100644
+--- a/cyrius-rs/src/types.rs
++++ b/cyrius-rs/src/types.rs
+@@ -291,6 +291,20 @@ pub struct MatcherChoices {
+     pub by_reads: bool,
+ }
+ 
++/// What `--split-filter` needs from `d6_star_caller` and no other field of `D6Call` holds.
++#[derive(Debug, Clone, Default, PartialEq)]
++pub struct FilterFacts {
++    /// See `StarCall::unknown_sites_unmatched`.
++    pub unknown_sites_unmatched: bool,
++    /// See `StarCall::unknown_sites_ambiguous`.
++    pub unknown_sites_ambiguous: bool,
++    pub choices: MatcherChoices,
++    /// `--spacer-cn-check` found a spacer copy number that does not fit the CNV group.
++    pub spacer_cn_inconsistent: bool,
++    /// Every label `--consistency-check` gave, in the order of the checks.
++    pub consistency_flags: Vec<String>,
++}
++
+ /// Final star allele call result
+ #[derive(Debug, Clone)]
+ pub struct StarCall {
+@@ -428,6 +442,8 @@ pub struct D6Call {
+     /// What the structure vote saw (`Structure_vote`). `None` when the run
+     /// ended before the vote ran.
+     pub structure_vote: Option<StructureVote>,
++    /// Read only by `--split-filter`.
++    pub filter_facts: FilterFacts,
+ }
+ 
+ impl D6Call {
+@@ -468,6 +484,7 @@ impl D6Call {
+             no_call_reason: Some(reason),
+             repair: None,
+             structure_vote: None,
++            filter_facts: FilterFacts::default(),
+         }
+     }
+ }

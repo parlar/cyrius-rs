@@ -1,0 +1,60 @@
+diff --git a/cyrius-rs/src/caller/match_star_allele.rs b/cyrius-rs/src/caller/match_star_allele.rs
+index 5a1d24a..29890e4 100644
+--- a/cyrius-rs/src/caller/match_star_allele.rs
++++ b/cyrius-rs/src/caller/match_star_allele.rs
+@@ -1148,6 +1148,55 @@ pub fn match_star(
+ mod tests {
+     use super::*;
+ 
++    /// Which step chose, on the real tables. `Call_info` alone does not say it: a `*68` call that the rare-allele
++    /// list narrowed can read `unique_match`, and the cn2 phase rules leave `more_than_one_match`.
++    #[test]
++    fn each_step_that_chooses_one_diplotype_leaves_its_mark() {
++        use crate::caller::construct_star_table::{get_hap_table, TableKind};
++        let c = get_hap_table(crate::data::STAR_TABLE, &[TableKind::Dhap2]);
++        let exon9 = crate::types::Exon9Values {
++            exon9_cn: None, exon9cn_in_consensus: None, exon9_raw_site1: 0.0, exon9_raw_site2: 0.0,
++        };
++        let features = FeatureFlags {
++            strand_bias_all: false, fuzzy_match: true, phase_disambiguate: false,
++            phase_readpair: false, changepoint_hybrid: false, het_check: false,
++            spacer_cn_check: false, consistency_check: false, hmm_cnv: false,
++            clip_evidence: false, d7_depth: false, kmer_validation: false, candidate_ranking: false, evidence_table: false, zone_filter: false, diplotype_list: false,
++        };
++        let (exon9_site, r296c, splice, s486t, p34s) =
++            ("g.42126611C>G", "g.42127941G>A", "g.42128945C>T", "g.42129130C>G", "g.42130692G>A");
++        let none = MatcherChoices::default();
++        let by_frequency = MatcherChoices { by_frequency: true, ..none };
++        let by_rule = MatcherChoices { by_rule: true, ..none };
++        let by_reads = MatcherChoices { by_reads: true, ..none };
++        let star41 = "g.42127803C>T";
++        // (CNV tag, variants seen, what the reads say at g.42127803C>T, the call, its Call_info, the marks)
++        type Case<'a> = (&'a str, &'a [&'a str], Option<bool>, &'a str, &'a str, MatcherChoices);
++        let cases: [Case; 12] = [
++            ("cn2", &[splice, "g.42128936-42128937insGGGGCGAAA"], None, "*145/*4", "unique_match", none),
++            ("cn2", &[exon9_site, r296c], None, "*1/*2", "pick_common_allele", by_frequency),
++            ("cn2", &[exon9_site, star41, r296c, s486t], None, "*119/*2;*1/*41", "more_than_one_match", none),
++            ("cn2", &[exon9_site, star41, r296c, s486t], Some(true), "*119/*2", "more_than_one_match", by_reads),
++            ("cn2", &[exon9_site, star41, r296c, s486t], Some(false), "*1/*41", "more_than_one_match", by_reads),
++            ("star5_star68", &[exon9_site, s486t, p34s], None, "*68/*10", "pick_common_allele", by_frequency),
++            ("star5_star68", &[exon9_site, star41, r296c, s486t, p34s], None, "*68/*41", "pick_common_allele", by_rule),
++            ("star68", &[exon9_site, r296c], None, "*1_*2_*68", "pick_common_allele", by_frequency),
++            ("star68", &[exon9_site, s486t, p34s], None, "*1_*10_*68", "pick_common_allele", by_frequency),
++            ("star68", &[exon9_site, r296c, "g.42129075C>T", s486t, "g.42130715C>T", p34s], None,
++             "*43/*68+*45", "pick_common_allele", by_rule),
++            ("star68", &[exon9_site, exon9_site, r296c, splice, s486t, s486t, p34s], None,
++             "*2/*68+*4", "unique_match", by_frequency),
++            ("star68", &[exon9_site, exon9_site, r296c, splice, s486t, s486t, p34s, p34s], None,
++             "*2/*68+*4", "pick_common_allele", MatcherChoices { by_frequency: true, by_rule: true, ..none }),
++        ];
++        for (tag, variants, signal, call, info, choices) in cases {
++            let got = match_star(&mut obs(variants), &[], tag, None, &c, &exon9, None, signal, &features);
++            assert_eq!(got.clean_call.as_deref(), Some(call), "{tag} {variants:?}");
++            assert_eq!(got.call_info.as_deref(), Some(info), "{tag} {variants:?}");
++            assert_eq!(got.choices, choices, "{tag} {variants:?}");
++        }
++    }
++
+     #[test]
+     fn unknown_phase_keeps_both_diplotypes() {
+         assert_eq!(apply_cn2_phase_rules("*1/*41;*119/*2", None, None), "*1/*41;*119/*2");
