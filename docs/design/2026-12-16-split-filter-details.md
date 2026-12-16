@@ -2,7 +2,8 @@
 
 Companion to `2026-12-16-split-filter.md`, the design page. Read that one first: it has the proposal, the limits
 and the two questions for the owner. This page has the code places, the full tables and the tests in full.
-Draft, not agreed, nothing built, nothing run on real files.
+The design was agreed on 2026-12-16 (Q1 = A, Q2 = A). Nothing is built yet, nothing was run on real files. Where the
+build plan (`docs/superpowers/plans/2026-12-16-split-filter.md`) departs from this page, the plan says so and the plan holds.
 
 Section numbers are the same on both pages. Sections 1, 4, 5, 9, 11 and 12 are only on the design page; section 13
 is only here. Code facts are from reading master 456f715; paths are `cyrius-rs/src/...`, written `src/...`.
@@ -74,7 +75,7 @@ Consequences, from the gates above:
 - **Data checks are hidden on calls that are already not PASS.** On a `;` call, `LowQ_high_CN`, the spacer
   check, the consistency checks, MAD and the zone filter are never shown, though their inputs exist.
 - **Spacer and consistency labels overwrite** `Fuzzy_match` and `Unknown_sites_*` (the old reason is lost).
-- **No "how sure" number.** `Confidence` (0-1) is a weighted mix of six signals scaled by the label
+- **No genotype quality (GQ).** `Confidence` (0-1) is a weighted mix of six signals scaled by the label
   (`README.md:309`); it is not a probability that the call is right.
 
 **Choices that hide inside `PASS`** (they can end in `Filter` = `PASS`; none writes a label):
@@ -83,7 +84,7 @@ Consequences, from the gates above:
 |---|---|---|
 | rare-allele list, `*34`, `*39`, `*4.009`, `*139` (substring test) | `src/caller/match_star_allele.rs:19`, `get_star` `:170-196` | `Call_info` = `pick_common_allele` |
 | `*68` path takes the last entry of the try list | `match_star_allele.rs:299-304` (`call_star68_cn1`), `:388-394` (`call_star68`) | writes the same `Call_info` as the rare pick; NOT told apart by any field |
-| cn2 phase rules (`*1/*32` vs `*27/*41`; `*119/*2` vs `*1/*41`): two fixed pairs, decided by linked reads | `apply_cn2_phase_rules`, `match_star_allele.rs:876-895`, called at `:1108-1117` | no marker; `Call_info` stays `more_than_one_match` |
+| cn2 phase rules (`*1/*32` vs `*27/*41`; `*119/*2` vs `*1/*41`): two fixed pairs, decided by read-backed phasing | `apply_cn2_phase_rules`, `match_star_allele.rs:876-895`, called at `:1108-1117` | no marker; `Call_info` stays `more_than_one_match` |
 | read-backed phasing (`phase_disambiguate`, default on) | `src/main.rs:1327-1356`, `src/caller/phase_disambiguate.rs` | `Resolved_by` = `fragment_phase` (`main.rs:1352`) |
 | likelihood resolver narrowing a `;` call (`RESOLVE_MARGIN` 0.10, never calibrated) | `src/main.rs:1362-1405`, `src/caller/resolver.rs:11-63` | `Resolved_by` = `resolver` (`main.rs:1392`), `Resolver_posterior` |
 | add-one-copy retry | `retry_add_one_copy`, `match_star_allele.rs:905-944`, called `:1074-1090` | `Repair` block (`kind: add_one_copy`); `Filter` stays `PASS` when no sites are unknown (`README.md:348`) |
@@ -173,7 +174,7 @@ choice step and no fuzzy match was used. Otherwise reasons joined by `;` in this
 | 3 | `Fuzzy_match` | `Call_info` starts with `fuzzy_match` | yes, `is_fuzzy` (`main.rs:1315-1318`). Note: a fuzzy tie narrowed by the resolver still reads `Fuzzy_match` today because `is_fuzzy` is taken before the resolver runs; phase and cn2 rules never run on fuzzy calls (both need `more_than_one_match`) |
 | 4 | `Chosen_by_frequency` | `Call_info` = `pick_common_allele` from the rare-allele list (`match_star_allele.rs:170-196`), or from the `*68` route when exactly one distinct non-rare call remained | rare-list route: yes (`Call_info`). `*68` routes: NEEDS A MARKER, because both the non-rare pick and the last-entry pick write the same `Call_info` (`:294`/`:301`, `:383`/`:391`) |
 | 5 | `Chosen_by_rule` | the `*68` route took `hap_list.last()` (`:299-304`, `:388-394`): a fixed order, no read evidence | NEEDS A MARKER, set at `:301` and `:391` |
-| 6 | `Chosen_by_reads` | `Resolved_by` is `fragment_phase` (read-backed phasing, `main.rs:1352`) or `resolver` (`main.rs:1392`); or a cn2 phase rule removed a candidate (`:876-895`). That rule acts only when linked reads give positive evidence, and does nothing when they do not (`:870-875`) | first two: yes, `resolved_by`. cn2 rule: NEEDS A MARKER, set in `apply_cn2_phase_rules` when `retain` removes a candidate. Without it the only way is inference (cn2 + `more_than_one_match` + no `;` + `resolved_by` none), which duplicates matcher logic and is not used |
+| 6 | `Chosen_by_reads` | `Resolved_by` is `fragment_phase` (read-backed phasing, `main.rs:1352`) or `resolver` (`main.rs:1392`); or a cn2 phase rule removed a candidate (`:876-895`). That rule acts only when read-backed phasing gives positive evidence, and does nothing when they do not (`:870-875`) | first two: yes, `resolved_by`. cn2 rule: NEEDS A MARKER, set in `apply_cn2_phase_rules` when `retain` removes a candidate. Without it the only way is inference (cn2 + `more_than_one_match` + no `;` + `resolved_by` none), which duplicates matcher logic and is not used |
 
 Notes:
 - Reasons 1 and 2 cannot both fire. Reasons 4-6 can co-occur with each other and with 1 (a resolver pass can
@@ -185,7 +186,7 @@ Notes:
   its own value because it shares `Call_info` = `pick_common_allele` with the last-entry pick. The
   `pick_common_allele` string alone therefore does not decide the reason: it is written by the rare-allele
   route (`Chosen_by_frequency`) and by both `*68` routes (`match_star_allele.rs:299-304`, `:388-394`).
-- `Chosen_by_reads` has an open question (Q1).
+- `Chosen_by_reads` is not a `PASS` (Q1, answered A).
 - The rare-allele list can also shorten a call that still has several diplotypes (`match_star_allele.rs:170-196`:
   rare ones dropped, two or more left, `Call_info` = `more_than_one_match`). The call is then not `PASS`, but
   nothing says that the list is shorter than what fits. Not marked here; a limit (section 9).
@@ -221,8 +222,8 @@ Notes:
 | `PASS` + add-one-copy retry | `Copy_added_to_match` | `PASS` |
 | `PASS` + rare-allele pick | `PASS` | `Chosen_by_frequency` |
 | `PASS` + `*68` last entry | `PASS` | `Chosen_by_rule` |
-| `PASS` + cn2 phase rule | `PASS` | `Chosen_by_reads` (or `PASS`, if Q1 answer B) |
-| `PASS` + read-backed phasing / resolver | `PASS` | `Chosen_by_reads` (or `PASS`, if Q1 answer B) |
+| `PASS` + cn2 phase rule | `PASS` | `Chosen_by_reads` |
+| `PASS` + read-backed phasing / resolver | `PASS` | `Chosen_by_reads` |
 
 "What step 1 would have said" means the genotype reason chain without the data downgrades. The build computes
 the genotype reasons from the same inputs as `genotype_filter()` (`genotype_filter.rs:4-26`), taking out the
@@ -315,7 +316,7 @@ run without it.** So no call, `Filter`, `Confidence` or TSV byte changes.
   forced to `PASS` must fail f (the way the ten negative controls of the diplotype-list plan did,
   `docs/superpowers/plans/2026-12-11-diplotype-list.md:3353-3376`).
 
-**T4. One unit test per route, made-up input, each shown to FAIL when its route is broken on purpose.**
+**T4. One unit test per route, constructed input, each shown to FAIL when its route is broken on purpose.**
 Routes: the six `Genotype_filter` reasons, with the `*68` non-rare pick, the `*68` last-entry pick and the
 cn2 phase rule as separate cases; `Unknown_sites_resolved` with a `;` kept, with a marked narrowing, and with
 collapsed duplicates (expected `Genotype_filter` `PASS`, the stated limit); `Copy_added_to_match`; the four gated checks run on a `;` call

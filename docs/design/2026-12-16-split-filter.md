@@ -1,7 +1,9 @@
 # Split the Filter into a data field and a genotype field: design page (2026-12-16)
 
-Status: draft 3, NOT agreed. No code, nothing run on real files. The owner chose the direction on 2026-12-16 (two
-fields behind a flag). The rest is a proposal. Code places, full tables and full tests are in
+Status: AGREED by the owner on 2026-12-16, with Q1 = A (no) and Q2 = A (own plan). The same day the owner asked for
+standard terms: the number in Q2 is the **genotype quality (GQ)**. Nothing is built yet. The build plan is
+`docs/superpowers/plans/2026-12-16-split-filter.md`; it lists where the build departs from this page. Code places, full
+tables and full tests are in
 `2026-12-16-split-filter-details.md`; section numbers are the same on both pages.
 
 **The proposal.** With a new flag `--split-filter` the JSON gets two more fields:
@@ -10,7 +12,7 @@ fields behind a flag). The rest is a proposal. Code places, full tables and full
 
 `Filter`, every call and every other field stay exactly as today. A call can be reported when both fields are `PASS`.
 
-**To decide (section 12).** Q1: is a diplotype chosen by linked reads a `PASS`? Q2: when do we build the "how sure" number?
+**Decided (section 12).** Q1: a diplotype chosen by read evidence is not a `PASS`. Q2: the genotype quality (GQ) gets its own plan.
 
 ## 1. The job
 
@@ -26,8 +28,9 @@ the diplotype. And no call changes.
 Read in the VCF 4.3 specification and the GATK sources on 2026-12-16 (lines quoted on the details page).
 
 - **`FILTER`** is about the site's data. `PASS` means that every filter passed. Otherwise all failed filters are listed.
-- **`GQ` and `FT`** are about one sample's genotype: a number for how sure it is, and an optional filter of its own.
-- The two are independent. The specification's own example has a `PASS` site where one sample has `GQ` 2 (very unsure).
+- **`GQ` and `FT`** are about one sample's genotype: its genotype quality, -10 log10 of the probability that the call is
+  wrong, and an optional filter of its own.
+- The two are independent. The specification's own example has a `PASS` site where one sample has `GQ` 2 (a 63 % chance of being wrong).
 
 So in GATK, `PASS` alone never says that the genotype is right.
 
@@ -45,7 +48,7 @@ So in GATK, `PASS` alone never says that the genotype is right.
 |---|---|
 | rare-allele list (`*34`, `*39`, `*4.009`, `*139` are dropped when another diplotype fits) | how common the alleles are |
 | `*68` calls: the last entry of the list is taken | a fixed order |
-| read-backed phasing, the resolver, and the two cn2 phase rules | linked reads |
+| read-backed phasing, the resolver, and the two cn2 phase rules | read evidence |
 | the retry that adds one copy of a variant when nothing matched | a repair of the data |
 
 How often each happens on real samples has not been counted.
@@ -67,7 +70,7 @@ How often each happens on real samples has not been counted.
 - "Can be reported" is two `PASS`, written in the README. There is no third field. It does not mean "correct"
   (section 9), and the README sentence must say so.
 
-## 5. Two rivals on one made-up case
+## 5. Two rivals on one constructed case
 
 The call is `*1/*2`, taken by the rare-allele list over `*34/*39`. Coverage is uneven (0.14, limit 0.11). The header shows
 a step that dropped reads. Worked out on paper from the code; nothing was run.
@@ -100,7 +103,7 @@ and the cn2 phase rules say nothing. Both need a small internal marker, which ch
 | T2 | with the flag, every field but the two new ones and `Flags` is unchanged, also together with the other opt-in checks | a flag that does nothing; T3 demands the two fields |
 | T3 | rules on every record, for example: both new fields `PASS` means `Filter` is `PASS`; no reason in `Filter` is missing from the new fields | fields that always say `PASS`; T5 has a record for each reason |
 | T4 | one test per reason, with the answer written by hand | a test that copies the code; each must go red when its reason is taken out |
-| T5 | whole output for a made-up record per reason, and the case in section 5 | two broken builds must fail: `PASS` everywhere, and `Filter` copied into both |
+| T5 | whole output for a constructed record per reason, and the case in section 5 | two broken builds must fail: `PASS` everywhere, and `Filter` copied into both |
 
 T1 to T5 are to be run; none has been. They print pass or fail only. Counting how often a reason fires on real samples needs its own
 locked plan.
@@ -148,12 +151,14 @@ keep the reasons by kind instead of letting one win. The old `Filter` stays for 
 
 ## 12. Choices for the owner
 
-**Q1. Is a diplotype chosen by linked reads (`Chosen_by_reads`) a `PASS`?**
+Both answered by the owner on 2026-12-16: A and A.
+
+**Q1. Is a diplotype chosen by read evidence (`Chosen_by_reads`) a `PASS`?**
 - **A, no (recommended).** Rule 1 asks for exactly one possible diplotype, and the resolver's margin was never tested against
   known answers. Cost: fewer calls can be reported; how many is not known.
 - **B, yes.** The choice then shows only in `Resolved_by`, and the cn2 phase rules stay invisible.
 
-**Q2. The "how sure" number, like `GQ`.**
+**Q2. The genotype quality (`GQ`).**
 - **A, its own plan after this one (recommended).** `/home/parlar_ai/cyrius-research/keep-score/PLAN_draft2.md`: shown only,
   two-copy calls only.
 - **B, leave it.**
