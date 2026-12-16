@@ -294,13 +294,18 @@ fn build_d6_allele_defs(
 /// The two reads of a pair often overlap, and a base they both show is still
 /// one piece of evidence: it is kept once, with the higher quality. Where they
 /// disagree the fragment says nothing about the site, as in the phasing step
-/// (`phase_disambiguate::SiteObs`).
-fn one_per_site(mut observations: Vec<(usize, u8, u8)>) -> Vec<(usize, u8, u8)> {
+/// (`phase_disambiguate::SiteObs`). At a deletion they agree when both hold a
+/// base or both lack it, as `base_log10_lik` scores it.
+fn one_per_site(mut observations: Vec<(usize, u8, u8)>, sites: &[UnifiedSite]) -> Vec<(usize, u8, u8)> {
     observations.sort_unstable();
     observations
         .chunk_by(|a, b| a.0 == b.0)
-        .filter(|seen| seen.iter().all(|o| o.1 == seen[0].1))
-        .map(|seen| seen[seen.len() - 1]) // sorted: the last has the highest quality
+        .filter(|seen| {
+            let (site_idx, first, _) = seen[0];
+            let is_deletion = sites[site_idx].is_deletion;
+            seen.iter().all(|o| if is_deletion { (o.1 == 0) == (first == 0) } else { o.1 == first })
+        })
+        .filter_map(|seen| seen.iter().max_by_key(|o| o.2).copied())
         .collect()
 }
 
@@ -421,7 +426,8 @@ fn collect_reads_dual_region(
                             .push((site_idx, base, q));
                     } else if let Some(read_pos) = read_pos_result {
                         let rp = read_pos as usize;
-                        if rp < seq.len() {
+                        // An N is an unread base: no observation, as in the phasing step.
+                        if rp < seq.len() && seq[rp] != b'N' {
                             let base = seq[rp];
                             let q = if rp < qual.len() { qual[rp] } else { 30 };
                             let name = read_name.get_or_insert_with(|| {
@@ -442,7 +448,7 @@ fn collect_reads_dual_region(
     // collect_reads_dual_region_returns_reads_in_a_fixed_order).
     let mut reads: Vec<ReadObs> = profiles
         .into_iter()
-        .map(|(name, observations)| ReadObs { name, observations: one_per_site(observations) })
+        .map(|(name, observations)| ReadObs { name, observations: one_per_site(observations, sites) })
         .filter(|p| !p.observations.is_empty())
         .collect();
     reads.sort_unstable_by(|a, b| a.name.cmp(&b.name));
@@ -1158,14 +1164,18 @@ mod tests {
         deleted: Option<i64>,
     }
 
-    /// Three made sites on one gene copy: SNPs at 1000 and 1080, a one-base
-    /// deletion at 1040.
+    /// Three made sites: SNPs at 1000 (at 5050 in the other gene) and 1080,
+    /// a one-base deletion at 1040.
     fn made_sites() -> Vec<UnifiedSite> {
-        let site = |name: &str, d6_pos: i64, alt: u8, is_deletion: bool| UnifiedSite {
-            d6_pos, d7_pos: None, d6_ref_base: b'C', d7_base: None,
+        let site = |name: &str, d6_pos: i64, d7_pos: Option<i64>, alt: u8, is_deletion: bool| UnifiedSite {
+            d6_pos, d7_pos, d6_ref_base: b'C', d7_base: None,
             d6_alt_base: Some(alt), name: name.to_string(), is_deletion,
         };
-        vec![site("snp1000", 1000, b'T', false), site("del1040", 1040, 0, true), site("snp1080", 1080, b'T', false)]
+        vec![
+            site("snp1000", 1000, Some(5050), b'T', false),
+            site("del1040", 1040, None, 0, true),
+            site("snp1080", 1080, None, b'T', false),
+        ]
     }
 
     /// What `collect_reads_dual_region` sees in a BAM of `reads` (given in
@@ -1248,6 +1258,40 @@ mod tests {
             MadeRead { name: "pair", pos: 1020, bases: &[], qual: 30, deleted: Some(1040) },
         ]);
         assert_eq!(got, vec![("pair".to_string(), vec![(1, 0, 30)])]);
+    }
+
+    // An N is a base the sequencer could not read. It is no disagreement with what the mate read
+    // (the phasing step counts it as not seen).
+    #[test]
+    fn an_unread_base_does_not_cancel_the_base_of_the_mate() {
+        let got = observed("unread", &[
+            MadeRead { name: "pair", pos: 960, bases: &[(1000, b'T')], qual: 35, deleted: None },
+            MadeRead { name: "pair", pos: 980, bases: &[(1000, b'N')], qual: 35, deleted: None },
+        ]);
+        assert_eq!(got, vec![("pair".to_string(), vec![(0, b'T', 35)])]);
+    }
+
+    // At a deletion a read only says whether the base is there, not which base it is.
+    #[test]
+    fn mates_that_show_different_bases_at_a_deletion_agree_that_it_is_absent() {
+        let pair = |second: &'static [(i64, u8)], deleted| observed("present", &[
+            MadeRead { name: "pair", pos: 1010, bases: &[(1040, b'C')], qual: 35, deleted: None },
+            MadeRead { name: "pair", pos: 1020, bases: second, qual: 20, deleted },
+        ]);
+        let present = vec![("pair".to_string(), vec![(1, b'C', 35)])];
+        assert_eq!(pair(&[(1040, b'G')], None), present, "another base");
+        assert_eq!(pair(&[(1040, b'N')], None), present, "an unread base is still a base");
+        assert_eq!(pair(&[], Some(1040)), vec![], "control: there in one read, deleted in the other");
+    }
+
+    #[test]
+    fn three_reads_of_one_fragment_count_once_across_both_genes() {
+        let got = observed("three", &[
+            MadeRead { name: "pair", pos: 960, bases: &[(1000, b'T')], qual: 20, deleted: None },
+            MadeRead { name: "pair", pos: 980, bases: &[(1000, b'T')], qual: 30, deleted: None },
+            MadeRead { name: "pair", pos: 5010, bases: &[(5050, b'T')], qual: 35, deleted: None },
+        ]);
+        assert_eq!(got, vec![("pair".to_string(), vec![(0, b'T', 35)])]);
     }
 
     // A BAM may leave base qualities out (stored as 0xFF). That is "unknown", but it was scored as
