@@ -1,0 +1,7 @@
+step 3: old -> broken
+114 pairs compared
+differences that the plan does not allow: 1
+
+  HG00096: NOT ALLOWED; keys Filter
+      Filter: PASS -> CHANGED_BY_HAND
+setting 1: 114 files; could change 0; differ 1; Genotype or Filter differs 1

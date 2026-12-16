@@ -1,0 +1,21 @@
+runs where a raw count differs: 525; where one other than the two insertions differs: 0
+--candidate-ranking block differs, old -> fix1: 0 files
+--candidate-ranking block differs, fix1 -> fix2: 0 files
+--candidate-ranking block differs, fix2 -> fix3: 9 files
+--candidate-ranking block differs, fix3 -> fix4: 7 files
+2 converted copies: 7 files HG00463 NA18524 NA18526 NA18540 NA18545 NA18617 NA18632
+3 converted copies: 0 files 
+resolver NA10851 old: *1/*4 log10_lik=-638.68 posterior=0.5000 decisive_reads=0
+resolver NA10851 old: *39/*4 log10_lik=-638.68 posterior=0.5000 decisive_reads=0
+resolver NA10851 fix1: *1/*4 log10_lik=-638.39 posterior=0.5000 decisive_reads=0
+resolver NA10851 fix1: *39/*4 log10_lik=-638.39 posterior=0.5000 decisive_reads=0
+resolver NA18565 old: *36/*36+*10 log10_lik=-1132.72 posterior=0.5000 decisive_reads=0
+resolver NA18565 old: *10/*36x2 log10_lik=-1132.72 posterior=0.5000 decisive_reads=0
+resolver NA18565 old: *36x2/*177 log10_lik=-1145.28 posterior=0.0000 decisive_reads=0
+resolver NA18565 fix1: *36/*36+*10 log10_lik=-1128.13 posterior=0.5000 decisive_reads=0
+resolver NA18565 fix1: *10/*36x2 log10_lik=-1128.13 posterior=0.5000 decisive_reads=0
+resolver NA18565 fix1: *36x2/*177 log10_lik=-1140.69 posterior=0.0000 decisive_reads=0
+resolver NA19908 old: *1/*46 log10_lik=-638.67 posterior=0.5000 decisive_reads=0
+resolver NA19908 old: *43/*45 log10_lik=-638.67 posterior=0.5000 decisive_reads=0
+resolver NA19908 fix1: *1/*46 log10_lik=-636.45 posterior=0.5000 decisive_reads=0
+resolver NA19908 fix1: *43/*45 log10_lik=-636.45 posterior=0.5000 decisive_reads=0

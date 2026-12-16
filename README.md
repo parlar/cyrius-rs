@@ -141,7 +141,7 @@ The observed variant pattern is matched against a precomputed table of all possi
 When several diplotypes fit (a `;` call), two steps try to pick one:
 
 - **Fragment phasing** (cn2 calls only, on by default). For each pair of variants that the options place differently, it counts read fragments (mates merged) that cover both sites: both-ALT and both-REF fragments say "same copy", one-of-each says "different copies". A both-REF fragment counts only if one of its reads has MAPQ >= 10, so randomly placed CYP2D7 reads are not counted. A pair counts when at least 3 fragments cover it and at least 70% agree; an option wins with a score of at least 3 and at least 3x the other. The counts are reported in `Phase_pairs`.
-- **Likelihood resolver.** Scores each remaining option's allele set against the reads and narrows the call only on a clear winner; the top posterior is reported in `Resolver_posterior`.
+- **Likelihood resolver.** Scores each remaining option's allele set against the reads and narrows the call only on a clear winner; the top posterior is reported in `Resolver_posterior`. The two reads of a pair count as one observation where they overlap, and as none where they disagree; reads without base qualities are left out.
 
 `Resolved_by` says which step, if any, narrowed the call.
 
