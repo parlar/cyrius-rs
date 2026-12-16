@@ -266,9 +266,11 @@ pub fn call_cn_var(
     after.into_iter().zip(before).map(|(a, b)| if a == b { a } else { None }).collect()
 }
 
-/// Define read filters for sequence search.
+/// Read filters for the sequence search: primary and not a duplicate, as
+/// `passing_read` asks of the reads at every other site. (The Python code counts
+/// duplicates here.)
 fn good_read(record: &bam::Record) -> bool {
-    !record.is_secondary() && !record.is_supplementary()
+    !record.is_secondary() && !record.is_supplementary() && !record.is_duplicate()
 }
 
 /// Search for insertions at 42128936 defining *30/*40/*58.
@@ -879,5 +881,49 @@ mod tests {
         assert_eq!(min_read_for("g.42126611C>G"), 2.0); // CLEAN_VAR
         assert_eq!(min_read_for("g.42127473C>T"), 7.0); // NOISY_VAR
         assert_eq!(min_read_for("g.42129754G>A"), 4.0); // neither
+    }
+
+    // The insertion search reads sequences itself instead of going through the pileup, and it was
+    // the one place that counted reads marked as duplicates.
+    #[test]
+    fn the_insertion_search_leaves_duplicates_out() {
+        const LONG: &str = "ACTTGGGGCGAAAGGGGCGAAAGGGGCGAAAGGGGCGTCAC";
+        const SHORT: &str = "ACTTGGGGCGAAAGGGGCGAAAGGGGCGTCAC";
+        const REF: &str = "ACTTGGGGCGAAAGGGGCGTCAC";
+        let dir = std::env::temp_dir().join(format!("cyrius_insertion_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("made.bam");
+        let mut header = bam::header::Header::new();
+        let mut sq = bam::header::HeaderRecord::new(b"SQ");
+        sq.push_tag(b"SN", "chr22");
+        sq.push_tag(b"LN", 50_818_468);
+        header.push_record(&sq);
+        {
+            let mut writer = bam::Writer::from_path(&path, &header, bam::Format::Bam).unwrap();
+            let mut emit = |seq: &str, flags: u16, times: usize| {
+                for _ in 0..times {
+                    let cigar = bam::record::CigarString(vec![bam::record::Cigar::Match(seq.len() as u32)]);
+                    let mut rec = bam::Record::new();
+                    rec.set(b"r", Some(&cigar), seq.as_bytes(), &vec![30u8; seq.len()]);
+                    rec.set_tid(0);
+                    rec.set_pos(42128900);
+                    rec.set_mapq(60);
+                    rec.set_flags(flags);
+                    writer.write(&rec).unwrap();
+                }
+            };
+            const DUPLICATE: u16 = 0x400;
+            for (seq, real) in [(REF, 4), (LONG, 3), (SHORT, 2)] {
+                emit(seq, 0, real);
+                emit(seq, DUPLICATE, 5);
+            }
+        }
+        bam::index::build(&path, None::<&std::path::PathBuf>, bam::index::Type::Bai, 1).unwrap();
+        let mut reader = bam::IndexedReader::from_path(&path).unwrap();
+        let counts = get_allele_counts_var42128936(&mut reader, "chr38");
+        drop(reader);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(counts, Ok((4, 3, 2)), "(reference, long insertion, short insertion)");
     }
 }
