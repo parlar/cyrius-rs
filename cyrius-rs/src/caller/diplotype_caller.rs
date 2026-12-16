@@ -18,6 +18,7 @@ use std::collections::{HashMap, HashSet};
 use rust_htslib::bam::{self, Read as BamRead};
 
 use crate::depth_calling::utilities::fetch_region;
+use crate::depth_calling::QUAL_UNAVAILABLE;
 use crate::types::StarCombinations;
 
 // ---------------------------------------------------------------------------
@@ -365,6 +366,11 @@ fn collect_reads_dual_region(
                 continue;
             }
             if record.mapq() < 10 {
+                continue;
+            }
+            // Base qualities left out of the BAM are unknown, not high. Skip the whole read: a
+            // deletion has no base quality and would otherwise be all that still counts.
+            if record.qual().first() == Some(&QUAL_UNAVAILABLE) {
                 continue;
             }
 
@@ -1242,5 +1248,23 @@ mod tests {
             MadeRead { name: "pair", pos: 1020, bases: &[], qual: 30, deleted: Some(1040) },
         ]);
         assert_eq!(got, vec![("pair".to_string(), vec![(1, 0, 30)])]);
+    }
+
+    // A BAM may leave base qualities out (stored as 0xFF). That is "unknown", but it was scored as
+    // quality 93, the most certain base there is. The whole read is left out: a deletion has no base
+    // quality, so dropping single bases would leave only the deletions counting.
+    #[test]
+    fn a_read_without_base_qualities_is_no_evidence() {
+        let reads = |qual: u8| [
+            MadeRead { name: "deleted", pos: 1010, bases: &[], qual, deleted: Some(1040) },
+            MadeRead { name: "snp", pos: 1060, bases: &[(1080, b'T')], qual, deleted: None },
+        ];
+        assert_eq!(observed("no_quality", &reads(QUAL_UNAVAILABLE)), vec![]);
+        let with_quality = observed("with_quality", &reads(30));
+        assert_eq!(
+            with_quality,
+            vec![("deleted".to_string(), vec![(1, 0, 30)]), ("snp".to_string(), vec![(2, b'T', 30)])],
+            "control: the same reads count when they have qualities"
+        );
     }
 }
