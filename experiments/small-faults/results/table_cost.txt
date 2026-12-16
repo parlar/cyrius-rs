@@ -1,0 +1,9 @@
+Time and peak memory, 2026-12-16, three repeats each, /usr/bin/time (wall clock, maximum resident set). Master 456f715 against 76eb71d.
+
+The caller on NA18524 (two converted copies), default setting:
+master   2.11 s  98876 KB | 2.08 s  99432 KB | 2.10 s  99476 KB
+branch   2.88 s 203600 KB | 2.87 s 203428 KB | 2.84 s 203428 KB
+
+Building the table for three converted copies only (time_tables.rs; no sample has three):
+master   1.97 s 207312 KB | 1.96 s 207312 KB | 2.01 s 207312 KB   416574 patterns
+branch   7.36 s 635280 KB | 7.71 s 635984 KB | 7.55 s 635732 KB  1155507 patterns

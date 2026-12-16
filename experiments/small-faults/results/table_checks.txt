@@ -1,0 +1,5 @@
+star-table rows with exon9gc: *141 *36 *36.004 *36.005 *4.013 *83
+2 converted copies: patterns 210168 -> 438441; new patterns 228273; old patterns that lost a set 0; that gained one 857; of these one diplotype before, several after 835
+  of the 857 that gained one: every set known before holds *53 in 847
+  the others were: *141+*141+*179+*49; *141+*179+*36+*49; *141+*179+*4.013+*49; *141+*179+*49+*83; *179+*36+*36+*49; *179+*36+*4.013+*49; *179+*36+*49+*83; *179+*4.013+*4.013+*49; *179+*4.013+*49+*83; *179+*49+*83+*83
+3 converted copies: patterns 416574 -> 1155507; new patterns 738933; old patterns that lost a set 0; that gained one 2103; of these one diplotype before, several after 2050

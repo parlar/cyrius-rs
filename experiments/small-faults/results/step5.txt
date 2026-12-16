@@ -1,0 +1,9 @@
+step 1: fix4 -> fix5
+570 pairs compared
+differences that the plan does not allow: 0
+
+setting 1: 114 files; could change 3; differ 0; Genotype or Filter differs 0
+setting 2: 114 files; could change 3; differ 0; Genotype or Filter differs 0
+setting 3: 114 files; could change 3; differ 0; Genotype or Filter differs 0
+setting 4: 114 files; could change 3; differ 0; Genotype or Filter differs 0
+setting 5: 114 files; could change 5; differ 0; Genotype or Filter differs 0

@@ -1,0 +1,3 @@
+The two checks of extra_checks.py that found nothing, run on input they must flag (2026-12-16):
+console output, with the resolver's candidate lines left in: differs in NA10851, NA18565 and NA19908 (setting 1), as it should
+base qualities, on a copy of NA19908 with the qualities of one read removed: 1 read found, as it should
