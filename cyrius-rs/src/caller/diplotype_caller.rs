@@ -102,7 +102,7 @@ struct UnifiedSite {
     is_deletion: bool,
 }
 
-/// Per-read observations at unified sites.
+/// What one fragment (all reads sharing a name) showed at the unified sites.
 #[derive(Debug)]
 struct ReadObs {
     #[allow(dead_code)]
@@ -288,6 +288,21 @@ fn build_d6_allele_defs(
 // Read collection from both D6 and D7 regions
 // ---------------------------------------------------------------------------
 
+/// One observation per site from all reads of one fragment, in site order.
+///
+/// The two reads of a pair often overlap, and a base they both show is still
+/// one piece of evidence: it is kept once, with the higher quality. Where they
+/// disagree the fragment says nothing about the site, as in the phasing step
+/// (`phase_disambiguate::SiteObs`).
+fn one_per_site(mut observations: Vec<(usize, u8, u8)>) -> Vec<(usize, u8, u8)> {
+    observations.sort_unstable();
+    observations
+        .chunk_by(|a, b| a.0 == b.0)
+        .filter(|seen| seen.iter().all(|o| o.1 == seen[0].1))
+        .map(|seen| seen[seen.len() - 1]) // sorted: the last has the highest quality
+        .collect()
+}
+
 /// Collect read observations from both D6 and D7 genomic regions.
 fn collect_reads_dual_region(
     reader: &mut bam::IndexedReader,
@@ -421,10 +436,7 @@ fn collect_reads_dual_region(
     // collect_reads_dual_region_returns_reads_in_a_fixed_order).
     let mut reads: Vec<ReadObs> = profiles
         .into_iter()
-        .map(|(name, mut observations)| {
-            observations.sort_unstable();
-            ReadObs { name, observations }
-        })
+        .map(|(name, observations)| ReadObs { name, observations: one_per_site(observations) })
         .filter(|p| !p.observations.is_empty())
         .collect();
     reads.sort_unstable_by(|a, b| a.name.cmp(&b.name));
@@ -1127,5 +1139,108 @@ mod tests {
         let again = collect_reads_dual_region(&mut reader, "chr22", &sites, d6s, d6e, d7s, d7e);
         let key = |rs: &[ReadObs]| rs.iter().map(|r| (r.name.clone(), r.observations.clone())).collect::<Vec<_>>();
         assert_eq!(key(&reads), key(&again), "two calls must return the same reads in the same order");
+    }
+
+    /// One made read for `observed`: 50 bases from `pos` (0-based), all `G`
+    /// except `bases` (1-based position, base), every base of quality `qual`.
+    /// With `deleted` (1-based), that position is missing from the read.
+    struct MadeRead {
+        name: &'static str,
+        pos: i64,
+        bases: &'static [(i64, u8)],
+        qual: u8,
+        deleted: Option<i64>,
+    }
+
+    /// Three made sites on one gene copy: SNPs at 1000 and 1080, a one-base
+    /// deletion at 1040.
+    fn made_sites() -> Vec<UnifiedSite> {
+        let site = |name: &str, d6_pos: i64, alt: u8, is_deletion: bool| UnifiedSite {
+            d6_pos, d7_pos: None, d6_ref_base: b'C', d7_base: None,
+            d6_alt_base: Some(alt), name: name.to_string(), is_deletion,
+        };
+        vec![site("snp1000", 1000, b'T', false), site("del1040", 1040, 0, true), site("snp1080", 1080, b'T', false)]
+    }
+
+    /// What `collect_reads_dual_region` sees in a BAM of `reads` (given in
+    /// order of position): (fragment name, observations).
+    fn observed(tag: &str, reads: &[MadeRead]) -> Vec<(String, Vec<(usize, u8, u8)>)> {
+        use rust_htslib::bam::record::{Cigar, CigarString};
+        let dir = std::env::temp_dir().join(format!("cyrius_resolver_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("made.bam");
+        let mut header = bam::header::Header::new();
+        let mut sq = bam::header::HeaderRecord::new(b"SQ");
+        sq.push_tag(b"SN", "chr22");
+        sq.push_tag(b"LN", 50_818_468);
+        header.push_record(&sq);
+        {
+            let mut writer = bam::Writer::from_path(&path, &header, bam::Format::Bam).unwrap();
+            for r in reads {
+                let before = r.deleted.map(|d| (d - 1 - r.pos) as u32);
+                let cigar = CigarString(match before {
+                    Some(n) => vec![Cigar::Match(n), Cigar::Del(1), Cigar::Match(50 - n)],
+                    None => vec![Cigar::Match(50)],
+                });
+                let mut seq = vec![b'G'; 50];
+                for &(p, base) in r.bases {
+                    let shift = i64::from(r.deleted.is_some_and(|d| p > d));
+                    seq[(p - 1 - r.pos - shift) as usize] = base;
+                }
+                let mut rec = bam::Record::new();
+                rec.set(r.name.as_bytes(), Some(&cigar), &seq, &vec![r.qual; 50]);
+                rec.set_tid(0);
+                rec.set_pos(r.pos);
+                rec.set_mapq(60);
+                rec.set_flags(0); // a new record is flagged unmapped
+                writer.write(&rec).unwrap();
+            }
+        }
+        bam::index::build(&path, None::<&std::path::PathBuf>, bam::index::Type::Bai, 1).unwrap();
+        let mut reader = bam::IndexedReader::from_path(&path).unwrap();
+        let got = collect_reads_dual_region(&mut reader, "chr22", &made_sites(), 900, 1200, 5000, 5100);
+        drop(reader);
+        std::fs::remove_dir_all(&dir).unwrap();
+        got.into_iter().map(|r| (r.name, r.observations)).collect()
+    }
+
+    // One DNA fragment is one piece of evidence. Its two reads often overlap, and the base they
+    // both show was scored twice, as if two fragments had shown it.
+    #[test]
+    fn overlapping_mates_count_once_per_site() {
+        let got = observed("overlap", &[
+            MadeRead { name: "pair", pos: 960, bases: &[(1000, b'T')], qual: 20, deleted: None },
+            MadeRead { name: "pair", pos: 980, bases: &[(1000, b'T')], qual: 35, deleted: None },
+        ]);
+        assert_eq!(got, vec![("pair".to_string(), vec![(0, b'T', 35)])], "one observation, the higher quality");
+    }
+
+    #[test]
+    fn overlapping_mates_that_disagree_are_no_evidence_at_that_site() {
+        let got = observed("conflict", &[
+            MadeRead { name: "pair", pos: 960, bases: &[(1000, b'T')], qual: 35, deleted: None },
+            MadeRead { name: "pair", pos: 985, bases: &[(1000, b'C')], qual: 35, deleted: None },
+            MadeRead { name: "pair", pos: 1060, bases: &[(1080, b'C')], qual: 35, deleted: None },
+        ]);
+        assert_eq!(got, vec![("pair".to_string(), vec![(2, b'C', 35)])], "site 1000 is dropped, site 1080 stays");
+    }
+
+    #[test]
+    fn mates_that_do_not_overlap_keep_both_their_sites() {
+        let got = observed("apart", &[
+            MadeRead { name: "pair", pos: 960, bases: &[(1000, b'T')], qual: 30, deleted: None },
+            MadeRead { name: "pair", pos: 1060, bases: &[(1080, b'C')], qual: 30, deleted: None },
+        ]);
+        assert_eq!(got, vec![("pair".to_string(), vec![(0, b'T', 30), (2, b'C', 30)])]);
+    }
+
+    #[test]
+    fn a_deletion_seen_by_both_mates_counts_once() {
+        let got = observed("deletion", &[
+            MadeRead { name: "pair", pos: 1010, bases: &[], qual: 30, deleted: Some(1040) },
+            MadeRead { name: "pair", pos: 1020, bases: &[], qual: 30, deleted: Some(1040) },
+        ]);
+        assert_eq!(got, vec![("pair".to_string(), vec![(1, 0, 30)])]);
     }
 }
