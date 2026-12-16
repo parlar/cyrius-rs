@@ -2,8 +2,10 @@ use crate::types::StarCombinations;
 use std::collections::HashMap;
 use std::thread::{Scope, ScopedJoinHandle};
 
-/// Exon 9 gene conversion alleles
-const EXON9GC_ALLELES: &[&str] = &["*36", "*4.013", "*57", "*83", "*141"];
+/// Exon 9 gene conversion alleles: every star-table row that carries `exon9gc`
+/// (a test ties the two together). The Python list names `*57`, which the table
+/// does not have, and lacks `*36.004` and `*36.005`, which it has.
+const EXON9GC_ALLELES: &[&str] = &["*36", "*36.004", "*36.005", "*4.013", "*83", "*141"];
 
 /// Each exon-9 gene-conversion allele with the allele it is duplicated against,
 /// in a fixed source order.
@@ -471,8 +473,8 @@ mod tests {
             TableKind::Dhap4Pair => 66_502,
             TableKind::Dhap5Pair => 88_831,
             TableKind::Dhap6Pair => 110_812,
-            TableKind::Exon9X2 => 210_168,
-            TableKind::Exon9X3 => 416_574,
+            TableKind::Exon9X2 => 438_441,
+            TableKind::Exon9X3 => 1_155_507,
             TableKind::Exon9X4 => 1,
             TableKind::DupExon9 => 44_381,
         }
@@ -581,5 +583,51 @@ mod tests {
                 kind
             );
         }
+    }
+
+    /// The converted copies the multi-copy tables are built from must be the star table's own rows
+    /// with an exon 9 conversion: no name it lacks, none left out.
+    #[test]
+    fn exon9gc_alleles_are_the_star_table_rows_with_the_conversion() {
+        let mut from_table: Vec<&str> = STAR_TABLE
+            .lines()
+            .map(|l| l.split_whitespace().collect::<Vec<_>>())
+            .filter(|f| f.contains(&"exon9gc"))
+            .map(|f| f[0])
+            .collect();
+        assert!(from_table.len() >= 4, "control: the table has such rows, got {from_table:?}");
+        let mut listed = EXON9GC_ALLELES.to_vec();
+        from_table.sort_unstable();
+        listed.sort_unstable();
+        assert_eq!(listed, from_table);
+    }
+
+    /// Candidates of the two-converted-copies table for the variants of `stars`.
+    fn exon9_x2_candidates(sc: &StarCombinations, stars: &[&str]) -> Vec<String> {
+        let mut vars: Vec<&str> = stars.iter().flat_map(|s| sc.dstar[*s].split('_')).collect();
+        vars.retain(|v| *v != "NA");
+        vars.sort_unstable();
+        let mut found = sc.dhap_exon9_x2.get(&vars.join("_")).cloned().unwrap_or_default();
+        found.sort_unstable();
+        found
+    }
+
+    #[test]
+    fn two_converted_copies_may_be_different_sub_alleles() {
+        let sc = get_hap_table(STAR_TABLE, &[TableKind::Exon9X2]);
+        assert_eq!(exon9_x2_candidates(&sc, &["*36.004", "*36", "*10", "*10"]), ["*10_*10_*36_*36.004"]);
+        assert_eq!(exon9_x2_candidates(&sc, &["*36.005", "*36.005", "*10", "*10"]), ["*10_*10_*36.005_*36.005"]);
+        // Control: what was found before is still found.
+        assert_eq!(exon9_x2_candidates(&sc, &["*36", "*36", "*10", "*10"]), ["*10_*10_*36_*36"]);
+    }
+
+    /// `*36.004` is `*36` with the variants of `*53`, so these two have the same copy counts. Only
+    /// the one with `*53` was in the table, and it came out as the single answer.
+    #[test]
+    fn two_diplotypes_with_the_same_counts_are_both_candidates() {
+        let sc = get_hap_table(STAR_TABLE, &[TableKind::Exon9X2]);
+        let both = ["*10_*36_*36_*53", "*1_*10_*36_*36.004"];
+        assert_eq!(exon9_x2_candidates(&sc, &["*36.004", "*36", "*10", "*1"]), both);
+        assert_eq!(exon9_x2_candidates(&sc, &["*36", "*36", "*10", "*53"]), both);
     }
 }
