@@ -1213,6 +1213,10 @@ mod tests {
             assert_eq!(got.call_info.as_deref(), Some(info), "{tag} {variants:?}");
             assert_eq!(got.choices, choices, "{tag} {variants:?}");
         }
+        // Reads at g.42126938C>T speak about another pair of diplotypes: nothing is dropped, so there is no mark.
+        let seen = [exon9_site, star41, r296c, s486t];
+        let got = match_star(&mut obs(&seen), &[], "cn2", None, &c, &exon9, Some(true), None, &features);
+        assert_eq!((got.clean_call.as_deref(), got.choices), (Some("*119/*2;*1/*41"), none));
     }
 
     #[test]

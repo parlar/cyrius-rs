@@ -216,7 +216,9 @@ mod tests {
         assert_eq!(genotype(&step), "Chosen_by_reads;Unknown_route");
     }
 
-    /// `Filter` as the caller builds it today, from the caller's own functions, for the inputs of this file.
+    /// `Filter` as the caller builds it today, from the caller's own functions, for the inputs of this file. Two parts
+    /// are copies, because `main.rs` keeps them to itself: `MAD_LIMIT` and the four labels in `replaceable`. The test
+    /// `the_data_checks_replace_four_labels_and_keep_every_failed_check` in `main.rs` pins the four labels there.
     fn filter_today(call: &D6Call, header: Option<bool>, zone: Option<&serde_json::Value>) -> String {
         let facts = &call.filter_facts;
         let mut filter = core_label(
@@ -275,7 +277,7 @@ mod tests {
         ];
         let zones = [None, Some(misfit()), Some(json!({"status": "ok", "rows": []})), Some(json!({"status": "error"}))];
         let (mut seen, mut both_pass, mut filter_pass) = (0u32, 0u32, 0u32);
-        for text in ["*1/*2", "*1/*2;*34/*39", "*1_*2_*4"] {
+        for text in ["*1/*2", "*1/*2;*34/*39", "*1_*2_*4", "*1_*2_*4;*1_*1_*41"] {
             for (info, choices, resolved_by) in routes {
                 for bits in 0..256u32 {
                     let on = |i: u32| bits & (1 << i) != 0;
@@ -305,6 +307,11 @@ mod tests {
                             let what = format!("{text} {info} {bits:08b} {header:?} {zone:?}: {filter} | {d} | {g}");
                             seen += 1;
                             assert!(ordered(&ds, &DATA) && ordered(&gs, &GENOTYPE), "order: {what}");
+                            // Each reason is there exactly when its fact holds.
+                            let has = |reason: &str| gs.iter().any(|r| r == reason);
+                            assert_eq!(has("More_than_one_possible_genotype"), text.contains(';'), "{what}");
+                            assert_eq!(has("Not_assigned_to_haplotypes"), text == "*1_*2_*4", "{what}");
+                            assert_eq!(has("Fuzzy_match"), info == "fuzzy_match", "{what}");
                             if g == "PASS" {
                                 assert!(text.contains('/') && !text.contains(';'), "one diplotype: {what}");
                             }
@@ -326,7 +333,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(seen, 3 * 8 * 256 * 3 * 4);
+        assert_eq!(seen, 4 * 8 * 256 * 3 * 4);
         assert!(both_pass > 0 && filter_pass > both_pass, "{both_pass} {filter_pass}");
     }
 }

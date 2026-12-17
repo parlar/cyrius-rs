@@ -24,7 +24,7 @@ pub struct ConsistencyResult {
 }
 
 impl ConsistencyResult {
-    /// Every label that fired, in the order of the checks. The first one is the `Filter` value.
+    /// Every label that fired, in the order of the checks. The first one replaces a `Filter` that may be replaced.
     pub fn flags(&self) -> Vec<String> {
         [&self.crossing_flag, &self.conversion_map_flag, &self.mismatch_flag, &self.balance_flag]
             .into_iter()
@@ -438,6 +438,16 @@ mod tests {
         assert_eq!(spacer_misfit("star5_star5", 2, Some(3)), None, "the difference stops at 0");
         assert_eq!(spacer_misfit("exon9hyb", 5, Some(2)), Some((2, 3)));
         assert_eq!(spacer_misfit("cn2", 4, None), None, "no spacer copy number");
+        // Every group that the check knows: its own difference fits, one copy more does not.
+        for (group, difference) in [
+            ("cn2", 2), ("cn3", 3), ("cn4", 4), ("cn5", 5), ("cn6", 6), ("star5", 1), ("star5_star5", 0),
+            ("exon9hyb", 2), ("exon9hyb_exon9hyb", 2), ("exon9hyb_exon9hyb_exon9hyb", 2),
+            ("exon9hyb_exon9hyb_exon9hyb_exon9hyb", 2), ("exon9hyb_star5", 1), ("dup_exon9hyb", 3), ("dup_star68", 3),
+            ("exon9hyb_star68", 2), ("star68_star68", 2), ("star68_star68_star68", 2), ("star68_star68_star68_star68", 2),
+        ] {
+            assert_eq!(spacer_misfit(group, difference + 2, Some(2)), None, "{group}");
+            assert_eq!(spacer_misfit(group, difference + 3, Some(2)), Some((difference, difference + 1)), "{group}");
+        }
         for skipped in ["star68", "star13", "star13intron1", "star5_star68", "dup_star13"] {
             assert_eq!(spacer_misfit(skipped, 4, Some(9)), None, "{skipped} is skipped");
         }
@@ -460,5 +470,59 @@ mod tests {
         );
         result.conversion_map_flag = None;
         assert_eq!(result.flags(), ["Allele_mismatch_rate_60pct", "Allele_balance_deviation_35pct"]);
+        // No check sets the crossing flag today. If one does, it comes first.
+        result.crossing_flag = label("Crossing");
+        assert_eq!(result.flags(), ["Crossing", "Allele_mismatch_rate_60pct", "Allele_balance_deviation_35pct"]);
+    }
+
+    /// Keeps the log lines of its own thread, so that tests running beside this one do not mix in.
+    struct LogOfThisThread;
+
+    thread_local! {
+        static LINES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    impl log::Log for LogOfThisThread {
+        fn enabled(&self, _: &log::Metadata) -> bool {
+            true
+        }
+        fn log(&self, line: &log::Record) {
+            LINES.with(|lines| lines.borrow_mut().push(line.args().to_string()));
+        }
+        fn flush(&self) {}
+    }
+
+    /// All four checks have something to say: each writes one line, and with `quiet` none does. The answer is the same.
+    #[test]
+    fn with_quiet_no_check_writes_a_log_line() {
+        log::set_logger(&LogOfThisThread).expect("no other test of the library sets a logger");
+        log::set_max_level(log::LevelFilter::Info);
+        // By hand: CYP2D6 has half of the reads at the first ten sites and none at the last ten.
+        let (snp_d6, snp_d7) = ([[20usize; 10], [0; 10]].concat(), [[20usize; 10], [40; 10]].concat());
+        // Three of the five variants of the allele have no read (60 %); the other two have 17 of 20 (0.85 - 0.5).
+        let var_list: Vec<String> = ["g.A", "g.B", "g.C", "g.D", "g.E"].map(String::from).to_vec();
+        let (var_alt, var_ref) = ([0usize, 0, 0, 17, 17], [20usize, 20, 20, 3, 3]);
+        let star = StarCombinations {
+            dhap: Default::default(), dhap2: Default::default(), dhap3: Default::default(),
+            dhap3pair: Default::default(), dhap4pair: Default::default(), dhap5pair: Default::default(),
+            dhap6pair: Default::default(), dhap_exon9_x2: Default::default(), dhap_exon9_x3: Default::default(),
+            dhap_exon9_x4: Default::default(), dhap_dup_exon9: Default::default(),
+            dstar: [("*1", "NA"), ("*X", "g.A_g.B_g.C_g.D_g.E")].map(|(a, v)| (a.to_string(), v.to_string())).into(),
+        };
+        let crossing = CrossingStats { n_consistent: 99, n_crossing: 1, crossing_fraction: 0.01 };
+        let run = |quiet: bool| {
+            let result = run_consistency_checks(
+                &snp_d6, &snp_d7, &var_alt, &var_ref, &var_list, "cn2", 4, Some("*1/*X"), &star, &crossing, quiet,
+            );
+            (result.flags(), LINES.with(|lines| lines.take()))
+        };
+        let (flags, lines) = run(false);
+        assert_eq!(
+            flags,
+            ["Conversion_map_chimeric_in_cn2", "Allele_mismatch_rate_60pct", "Allele_balance_deviation_35pct"]
+        );
+        let starts: Vec<&str> = lines.iter().map(|line| line.split(':').next().unwrap()).collect();
+        assert_eq!(starts, ["conversion_map", "allele_mismatch", "allele_balance", "crossing_fraction"]);
+        assert_eq!(run(true), (flags, vec![]));
     }
 }

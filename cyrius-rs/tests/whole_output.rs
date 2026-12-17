@@ -220,19 +220,31 @@ enum Kind {
     ReadsChooseTheDiplotype,
     /// Three variants that no diplotype of the table carries together, and no base at the `*4` site.
     NoExactMatchAndAnUnknownSite,
+    /// `*1/*168`, the only diplotype with these two variants, but 41 of the 50 reads carry them instead of half. That
+    /// is what the allele-balance check of `--consistency-check` looks for. The spacer has the depth of three copies.
+    UnevenAlleleBalance,
 }
 
-/// Which reads over CYP2D6 carry a changed base: those of one of the two copies, or all.
+impl Kind {
+    /// Does the spacer have the depth of three copies? It does not fit two copies of CYP2D6.
+    fn has_three_spacer_copies(self) -> bool {
+        matches!(self, Kind::TwoDiplotypesLeft | Kind::UnevenAlleleBalance)
+    }
+}
+
+/// Which reads over CYP2D6 carry a changed base: those of one of the two copies, or all. `OneUneven` is one copy
+/// whose base is on 41 of the 50 reads over the site.
 #[derive(Clone, Copy, PartialEq)]
 enum Copies {
     One,
+    OneUneven,
     Both,
 }
 
 /// The bases that differ from the reference in CYP2D6, as (1-based position, base, copies). By hand, from
 /// `CYP2D6_target_variant_38.txt` and, for the seven sites from 42131111 on, `CYP2D6_SNP_38.txt`.
 fn changed_bases(kind: Kind) -> &'static [(usize, u8, Copies)] {
-    use Copies::{Both, One};
+    use Copies::{Both, One, OneUneven};
     match kind {
         Kind::RareAllelePickInAPoorBam => &[(42_126_611, b'G', One), (42_127_941, b'A', One)],
         Kind::TwoDiplotypesLeft => &[
@@ -247,6 +259,7 @@ fn changed_bases(kind: Kind) -> &'static [(usize, u8, Copies)] {
         Kind::NoExactMatchAndAnUnknownSite => {
             &[(42_127_941, b'A', One), (42_129_075, b'T', One), (42_130_715, b'T', One), (42_128_945, b'N', Both)]
         }
+        Kind::UnevenAlleleBalance => &[(42_128_864, b'T', OneUneven), (42_130_667, b'T', OneUneven)],
         _ => &[],
     }
 }
@@ -421,7 +434,7 @@ fn make_bam(dir: &Path, kind: Kind) -> PathBuf {
         let spacer = regions.iter().find(|r| r.name == SPACER).expect("the spacer region");
         for (k, start) in (first..=W_END - READ_LEN).step_by(STEP).enumerate() {
             let bases = seq[start - first..start - first + READ_LEN].to_vec();
-            if kind == Kind::TwoDiplotypesLeft && spacer.start <= start && start < spacer.end && k % 2 == 0 {
+            if kind.has_three_spacer_copies() && spacer.start <= start && start < spacer.end && k % 2 == 0 {
                 reads.push((tid, start, bases.clone())); // the third copy of the spacer
             }
             reads.push((tid, start, bases));
@@ -432,7 +445,11 @@ fn make_bam(dir: &Path, kind: Kind) -> PathBuf {
         for (i, read) in reads.iter_mut().enumerate().filter(|(_, r)| r.0 == tid) {
             for &(at, base, copies) in changed_bases(kind) {
                 // Reads 0, 1, 4, 5, 8, 9, ... are copy one, so both strands of it are there.
-                let carries = copies == Copies::Both || (i / 2) % 2 == 0;
+                let carries = match copies {
+                    Copies::Both => true,
+                    Copies::One => (i / 2) % 2 == 0,
+                    Copies::OneUneven => !matches!(i % 11, 0 | 6), // 9 of 50 reads in a row do not, on both strands
+                };
                 if carries && read.1 < at && at <= read.1 + READ_LEN {
                     read.2[at - 1 - read.1] = base;
                 }
@@ -539,11 +556,11 @@ fn check_bam(path: &Path, contigs: &[String], regions: &[Region], kind: Kind, ma
     }
     for (name, intended) in GENE_REGIONS {
         let region = regions.iter().find(|r| r.name == name).unwrap_or_else(|| panic!("no region {name}"));
-        let extra = if kind == Kind::TwoDiplotypesLeft && name == SPACER { EXTRA_SPACER_READS } else { 0 };
+        let extra = if kind.has_three_spacer_copies() && name == SPACER { EXTRA_SPACER_READS } else { 0 };
         assert_eq!(count(region), Some(intended + extra), "read starts in {name}");
     }
     if !poor {
-        let extra = if kind == Kind::TwoDiplotypesLeft { EXTRA_SPACER_READS } else { 0 };
+        let extra = if kind.has_three_spacer_copies() { EXTRA_SPACER_READS } else { 0 };
         assert_eq!(made.len(), READS_IN_ALL + extra, "reads in all");
     }
 
@@ -1024,6 +1041,41 @@ fn split_filter_shows_the_failed_data_checks_on_a_call_with_two_diplotypes() {
     // Each check alone. The zone filter has nothing to say about this input.
     for (flag, want) in DATA_CHECKS.into_iter().zip(["Spacer_CN_inconsistent", "Conversion_map_chimeric_in_cn2", "PASS"]) {
         assert_eq!(with_split_filter(Kind::TwoDiplotypesLeft, &[flag]).1, want, "{flag}");
+    }
+}
+
+/// The two data checks on a call whose `Filter` they may replace. `--consistency-check` alone sets the `Filter`; with
+/// `--spacer-cn-check` before it the spacer wins, and the allele balance is seen in `Data_filter` only.
+#[test]
+fn split_filter_shows_the_allele_balance_also_when_the_spacer_check_took_the_filter() {
+    let balance = "Allele_balance_deviation_32pct"; // by hand: 41 of 50 is 0.82, and 0.5 is expected
+    check_split_filter(
+        Kind::UnevenAlleleBalance,
+        ["*1/*168", "PASS", "PASS", "PASS"],
+        ["*1/*168", "Spacer_CN_inconsistent", "Spacer_CN_inconsistent;Allele_balance_deviation_32pct", "PASS"],
+    );
+    let (rec, data, _) = with_split_filter(Kind::UnevenAlleleBalance, &["--consistency-check"]);
+    assert_eq!((rec["Filter"].as_str(), data.as_str()), (Some(balance), balance));
+    for site in ["g.42128864C>T", "g.42130667C>T"] {
+        assert_eq!(rec["Variant_raw_count"][site], "41,9", "{site}");
+    }
+}
+
+/// `--spacer-cn-check` writes its log line exactly when it replaces the `Filter`.
+#[test]
+fn the_spacer_check_writes_a_log_line_only_when_it_replaces_the_filter() {
+    for (kind, filter, lines) in [
+        (Kind::UnevenAlleleBalance, "Spacer_CN_inconsistent", 1),
+        (Kind::TwoDiplotypesLeft, "More_than_one_possible_genotype", 0),
+    ] {
+        let dir = std::env::temp_dir().join(format!("cyrius_whole_output_spacer_log_{kind:?}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("make the work folder");
+        let _work = WorkFolder(dir.clone());
+        let run = run_binary(&make_bam(&dir, kind), &dir.join("out"), &["--spacer-cn-check"]);
+        assert!(run.success, "exit status; the caller's log ends:\n{}", run.log_tail);
+        assert_eq!(record(&run)["Filter"], filter, "{kind:?}");
+        assert_eq!(run.log.iter().filter(|l| l.contains("spacer_cn_check: ")).count(), lines, "{kind:?}");
     }
 }
 

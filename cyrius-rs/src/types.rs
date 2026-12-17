@@ -280,14 +280,14 @@ pub struct RepairNote {
     pub alternatives: Vec<String>,
 }
 
-/// Which steps inside the matcher chose one diplotype among several. Read only by `--split-filter`.
+/// Which steps inside the matcher dropped a diplotype that also matched. Read only by `--split-filter`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MatcherChoices {
-    /// The rare-allele list (`RARE_ALLELES`) dropped the other diplotypes.
+    /// The rare-allele list (`RARE_ALLELES`) did; for `*68` calls, in at least one of the tries.
     pub by_frequency: bool,
     /// The `*68` route took the last entry of its list.
     pub by_rule: bool,
-    /// A cn2 phase rule dropped a diplotype on read-backed phasing.
+    /// A cn2 phase rule did, on read-backed phasing. Several diplotypes may be left.
     pub by_reads: bool,
 }
 

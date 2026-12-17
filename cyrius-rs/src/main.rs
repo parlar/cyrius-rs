@@ -2212,6 +2212,10 @@ mod tests {
                 }
             }
         }
+        // The checks run and all pass: nothing changes.
+        let mut facts = FilterFacts::default();
+        assert_eq!(apply_data_checks("PASS".to_string(), false, Some(|_: bool| vec![]), true, &mut facts), "PASS");
+        assert_eq!(facts, FilterFacts::default());
         // No check on: nothing changes.
         let mut facts = FilterFacts::default();
         assert_eq!(apply_data_checks("PASS".to_string(), false, None::<fn(bool) -> Vec<String>>, true, &mut facts), "PASS");
