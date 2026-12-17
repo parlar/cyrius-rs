@@ -280,6 +280,7 @@ These flags add **independent observations** to the output or the log without mo
 | `--candidate-ranking` | Adds `Candidate_ranking` (output only, uncalibrated). See the [spec](docs/superpowers/specs/2026-11-05-candidate-ranking-design.md). |
 | `--evidence-table` | Adds `Evidence`: measured against predicted per zone (output only; changes no call). Only the upstream zone (sites 74-116) is judged, and only on plain 4-copy calls. See the [spec](docs/superpowers/specs/2026-11-12-evidence-table-design.md). |
 | `--diplotype-list` | Adds `Diplotype_list`: on a plain two-copy call, every diplotype that still fits the read counts, each compared with the call (exploratory; output only; changes no call and no Filter). See the [design page](docs/design/2026-12-10-candidate-set.md). |
+| `--split-filter` | Adds `Data_filter` and `Genotype_filter`: every data-quality filter that was set, and every reason why matching against the star-allele definitions did not by itself give the diplotype (output only; changes no call and no Filter). See [below](#data-filter-and-genotype-filter---split-filter). |
 
 ## Output
 
@@ -304,9 +305,19 @@ sample123    *1/*4      PASS     0.96 (HIGH)    1.0              Intermediate Me
 | `Unknown_sites_unmatched` | The sample had uncallable target sites and no star-table entry fit even treating them as unknown; the answer comes from the retry/fuzzy fallback, which treats them as absent. Never `PASS`. |
 | `Multimapper_depleted` | The header shows a step that drops multi-mapped reads; replaces PASS, `Fuzzy_match`, `Unknown_sites_unmatched` or `Unknown_sites_resolved`. |
 | `Spacer_CN_inconsistent`, consistency-check values | Only with `--spacer-cn-check` / `--consistency-check`. |
+| `Upstream_zone_misfit` | Only with `--zone-filter`: the judged upstream zone does not fit the call; replaces PASS. |
 | `None` (null) | No call. The JSON key `No_call` says why. |
 
 The confidence score (0–1) is a weighted combination of six quality signals: depth quality, CN rounding quality, match quality, variant completeness, variant specificity, and D6/D7 SNP ratio consistency. Labels: HIGH (≥0.85), MEDIUM (0.50–0.84), LOW (<0.50).
+
+### Data filter and genotype filter (`--split-filter`)
+
+`Filter` holds one value, and it can be `PASS` although a later step chose between several matching diplotypes. With `--split-filter` the JSON also gets two fields that keep data quality and genotype apart, much as VCF keeps `FILTER` (per site) apart from `FT` (per sample genotype). Each is `PASS`, or every filter that was set, joined by `;`. Both are `null` for a no-call. The flag changes no call, no `Filter`, no `Confidence` and no TSV column. It does not give a genotype quality (GQ).
+
+- **`Data_filter`**: is the quality of the read and copy-number data good enough to support a call? The values, in this order: `LowQ_high_CN`, `Unknown_sites_unmatched`, `Unknown_sites_resolved`, `Copy_added_to_match` (one copy of a variant was added to get a match; see `Repair`), `Spacer_CN_inconsistent`, the consistency-check values, `LowQ_coverage_MAD`, `Multimapper_depleted`, `Upstream_zone_misfit`, `Header_unreadable` and `Evidence_error` (a check could not run). The spacer, consistency and zone values need their own flags. They are shown here also on calls whose `Filter` they cannot replace.
+- **`Genotype_filter`**: did matching against the star-allele definitions leave one diplotype? The values, in this order: `More_than_one_possible_genotype`, `Not_assigned_to_haplotypes`, `Fuzzy_match`, `Chosen_by_frequency` (diplotypes with a rare allele were dropped because a common one matched too), `Chosen_by_rule` (a `*68` call: the last matching candidate was taken), `Chosen_by_reads` (read-backed phasing or the likelihood resolver chose), and `Unknown_route` (should never appear).
+
+Report a call only when both fields are `PASS`. Two `PASS` values are not evidence that the call is correct: reads lost to mismapping are not seen by any of these checks, and some steps are not marked, for example the fixed rules for which copies sit on the same chromosome, calls taken straight from the CNV group (such as `*5/*5`), and low-confidence copy counts that were rounded down. The [design page](docs/design/2026-12-16-split-filter.md), section 9, lists the known gaps, with measured numbers.
 
 ### Diplotype list (`--diplotype-list`)
 

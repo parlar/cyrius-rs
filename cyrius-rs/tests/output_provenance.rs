@@ -111,7 +111,7 @@ fn an_empty_bam_says_why_there_is_no_call() {
 }
 
 /// Every `FeatureFlags` field, in declaration order.
-const FLAG_NAMES: [&str; 16] = [
+const FLAG_NAMES: [&str; 17] = [
     "strand_bias_all",
     "fuzzy_match",
     "phase_disambiguate",
@@ -128,6 +128,7 @@ const FLAG_NAMES: [&str; 16] = [
     "evidence_table",
     "zone_filter",
     "diplotype_list",
+    "split_filter",
 ];
 
 fn flags_of(record: &serde_json::Value) -> Vec<(String, bool)> {
@@ -333,6 +334,21 @@ fn main_makes_one_finish_call_and_nothing_else_of_the_kind() {
     let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/main.rs")).unwrap();
     let problems = main_pin_problems(&src);
     assert!(problems.is_empty(), "{problems:?}");
+}
+
+/// `main` hands the header result and the Evidence block to `--split-filter`. A zone misfit and an unreadable header
+/// cannot be reached end to end (see above), so no whole-output test would notice if one of them was dropped here.
+#[test]
+fn main_hands_the_header_and_the_evidence_to_the_split_filter() {
+    let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/main.rs")).unwrap();
+    let call = "insert_split_filter(&mut call_json, &cyp2d6_call, &features, header_drops_multimappers, evidence.as_ref());";
+    let holds = |src: &str| {
+        let bare = strip_rust(main_body(src), true);
+        bare.matches("insert_split_filter(").count() == 1 && bare.contains(call)
+    };
+    assert!(holds(&src));
+    assert!(!holds(&src.replace("header_drops_multimappers, evidence.as_ref());", "header_drops_multimappers, None);")));
+    assert!(!holds(&src.replace(call, &format!("// {call}"))));
 }
 
 /// The pin rejects the four ways it could be dodged (checked on text, so no edit of main.rs is needed).

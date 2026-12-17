@@ -161,6 +161,9 @@ struct Cli {
 
     #[arg(long = "diplotype-list", help = "[JSON BLOCK ONLY] Add a Diplotype_list block to the JSON: on a plain two-copy call, every diplotype that still fits the read counts, each compared with the call (exploratory; output only; changes no call and no Filter)")]
     diplotype_list: bool,
+
+    #[arg(long = "split-filter", help = "[JSON BLOCK ONLY] Add Data_filter and Genotype_filter to the JSON: every data-quality filter that was set, and every reason why matching against the star-allele definitions did not by itself give the diplotype (output only; changes no call and no Filter)")]
+    split_filter: bool,
 }
 
 /// The effective feature flags for a parsed command line.
@@ -184,6 +187,7 @@ fn feature_flags(cli: &Cli) -> FeatureFlags {
         evidence_table: cli.evidence_table,
         zone_filter: cli.zone_filter,
         diplotype_list: cli.diplotype_list,
+        split_filter: cli.split_filter,
     }
 }
 
@@ -620,6 +624,23 @@ fn apply_data_checks(
         }
     }
     filter
+}
+
+/// Adds the two fields of `--split-filter`. The Evidence block counts only with `--zone-filter`, as for the `Filter`.
+fn insert_split_filter(
+    call_json: &mut serde_json::Value,
+    call: &D6Call,
+    features: &FeatureFlags,
+    header_drops_multimappers: Option<bool>,
+    evidence: Option<&serde_json::Value>,
+) {
+    use cyrius_rs::caller::split_filter;
+    let zone_evidence = evidence.filter(|_| features.zone_filter);
+    let data = split_filter::data_filter(call, MAD_THRESHOLD, header_drops_multimappers, zone_evidence);
+    let genotype = split_filter::genotype_filter(call);
+    let record = call_json.as_object_mut().expect("call_json is a JSON object");
+    record.insert("Data_filter".to_string(), serde_json::json!(data));
+    record.insert("Genotype_filter".to_string(), serde_json::json!(genotype));
 }
 
 /// Whether a step that turned the `;`-joined call `before` into `after`
@@ -1485,7 +1506,7 @@ fn d6_star_caller(
             filter,
             spacer.is_some(),
             features.consistency_check.then_some(run_consistency),
-            false, // Task 4 passes the flag
+            features.split_filter,
             &mut filter_facts,
         );
         if let (Some((expected, observed)), "Spacer_CN_inconsistent") = (spacer, filter.as_str()) {
@@ -1883,7 +1904,7 @@ fn main() {
             .expect("call_json is a JSON object")
             .insert("Candidate_ranking".to_string(), cr);
     }
-    if let Some(ev) = evidence {
+    if let Some(ev) = evidence.clone() {
         call_json
             .as_object_mut()
             .expect("call_json is a JSON object")
@@ -1901,6 +1922,10 @@ fn main() {
             .as_object_mut()
             .expect("call_json is a JSON object")
             .insert("Diplotype_list".to_string(), block);
+    }
+    // Output only (plan 2026-12-16-split-filter.md): it reads the finished call.
+    if features.split_filter {
+        insert_split_filter(&mut call_json, &cyp2d6_call, &features, header_drops_multimappers, evidence.as_ref());
     }
     insert_trust_keys(&mut call_json, &cyp2d6_call);
     json_map.insert(sample_id.clone(), call_json);
@@ -2121,6 +2146,39 @@ mod tests {
         assert!(!f.evidence_table && !f.zone_filter && !f.candidate_ranking, "--diplotype-list sets no other flag");
         assert_eq!(feature_flags_json(&f)["diplotype_list"], serde_json::json!(true));
         assert_eq!(feature_flags_json(&feature_flags(&parse(&[]).unwrap()))["diplotype_list"], serde_json::json!(false));
+    }
+
+    #[test]
+    fn split_filter_flag_parses_and_is_reported() {
+        assert!(!feature_flags(&parse(&[]).unwrap()).split_filter);
+        let f = feature_flags(&parse(&["--split-filter"]).unwrap());
+        assert!(f.split_filter);
+        assert!(!f.spacer_cn_check && !f.consistency_check && !f.zone_filter, "--split-filter turns no check on");
+        assert_eq!(feature_flags_json(&f)["split_filter"], serde_json::json!(true));
+    }
+
+    /// The two keys are written from the finished call, `Data_filter` first; a no-call has `null` twice. An
+    /// Evidence block that is only shown (`--evidence-table`) gives no reason, because it cannot change the `Filter`.
+    #[test]
+    fn insert_split_filter_writes_both_keys_in_order() {
+        let write = |flags: &[&str], call: &D6Call| {
+            let mut record = serde_json::json!({"Filter": "PASS"});
+            insert_split_filter(&mut record, call, &feature_flags(&parse(flags).unwrap()), None, Some(&misfit_evidence()));
+            record.to_string()
+        };
+        let uneven = D6Call { coverage_mad: 0.1101, ..pass_call() }; // just above the limit of the Filter, 0.11
+        assert_eq!(
+            write(&["--split-filter", "--zone-filter"], &uneven),
+            r#"{"Filter":"PASS","Data_filter":"LowQ_coverage_MAD;Upstream_zone_misfit;Header_unreadable","Genotype_filter":"PASS"}"#
+        );
+        assert_eq!(
+            write(&["--split-filter", "--evidence-table"], &uneven),
+            r#"{"Filter":"PASS","Data_filter":"LowQ_coverage_MAD;Header_unreadable","Genotype_filter":"PASS"}"#
+        );
+        assert_eq!(
+            write(&["--split-filter", "--zone-filter"], &D6Call::no_call(0.5, 0.0, NoCallReason::NoNormalizedDepth)),
+            r#"{"Filter":"PASS","Data_filter":null,"Genotype_filter":null}"#
+        );
     }
 
     /// Both opt-in checks fail on every `Filter` the first step can give. By hand: they replace the same four labels
@@ -2713,7 +2771,7 @@ mod tests {
     const FLAG_CLASSES: &[(&str, &[&str])] = &[
         ("[NO EFFECT] ", &["fuzzy-match", "phase-disambiguate"]),
         ("[LOG ONLY] ", &["het-check", "clip-evidence", "d7-depth"]),
-        ("[JSON BLOCK ONLY] ", &["kmer-validation", "candidate-ranking", "evidence-table", "diplotype-list"]),
+        ("[JSON BLOCK ONLY] ", &["kmer-validation", "candidate-ranking", "evidence-table", "diplotype-list", "split-filter"]),
         ("[CAN CHANGE GENOTYPE OR FILTER] ", &[
             "strand-bias-all", "no-fuzzy-match", "no-phase-disambiguate", "phase-readpair",
             "changepoint-hybrid", "hmm-cnv", "spacer-cn-check", "consistency-check", "zone-filter",
@@ -2746,7 +2804,7 @@ mod tests {
         }
         let in_table: usize = FLAG_CLASSES.iter().map(|(_, flags)| flags.len()).sum();
         assert_eq!(seen, in_table, "the class table names a flag the command line does not have");
-        assert_eq!(seen, 18);
+        assert_eq!(seen, 19);
     }
 
     #[test]

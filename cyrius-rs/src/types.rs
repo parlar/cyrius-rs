@@ -575,4 +575,6 @@ pub struct FeatureFlags {
     pub zone_filter: bool,
     /// Add a `Diplotype_list` block to the JSON: every diplotype that still fits the read counts (output only)
     pub diplotype_list: bool,
+    /// Add `Data_filter` and `Genotype_filter` to the JSON (output only)
+    pub split_filter: bool,
 }

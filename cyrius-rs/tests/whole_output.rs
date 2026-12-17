@@ -49,6 +49,9 @@ const CONTROL_REGIONS_WITH_666: usize = 12;
 const GENE_REGIONS: [(&str, usize); 4] =
     [("CYP2D6plusREP6_hapcn2", 2947), ("REP7", 927), ("D7spacer_hapcn1", 517), ("CYP2D7", 2023)];
 const READS_IN_ALL: usize = 40_942;
+const SPACER: &str = "D7spacer_hapcn1";
+/// Extra read starts in the spacer of the input with three copies of it: every second of the 517.
+const EXTRA_SPACER_READS: usize = 258;
 
 const TSV: &str = "Sample\tGenotype\tFilter\tConfidence\tActivity score\tPredicted phenotype\tPhasing_ambiguous\tLong_read_recommended\n\
                    s1\t*1/*1\tPASS\t1.00 (HIGH)\t2.0\tNormal Metabolizer\tfalse\tfalse\n";
@@ -147,7 +150,8 @@ const RECORD: &[(&str, &str)] = &[
         r#"{"strand_bias_all":false,"fuzzy_match":true,"phase_disambiguate":true,"phase_readpair":false,"#,
         r#""changepoint_hybrid":false,"het_check":false,"spacer_cn_check":false,"consistency_check":false,"#,
         r#""hmm_cnv":false,"clip_evidence":false,"d7_depth":false,"kmer_validation":false,"#,
-        r#""candidate_ranking":false,"evidence_table":false,"zone_filter":false,"diplotype_list":false}"#,
+        r#""candidate_ranking":false,"evidence_table":false,"zone_filter":false,"diplotype_list":false,"#,
+        r#""split_filter":false}"#,
     )),
     // By hand (item 1 of the design page): a record with a Genotype has no no-call reason.
     ("No_call", r#"null"#),
@@ -205,6 +209,46 @@ enum Kind {
     /// One read carries the alt base of the noisy target site `g.42127473C>T`. One read is one strand, so
     /// the caller's strand test at the noisy sites empties the alt count there.
     OneAltReadAtANoisySite,
+    /// `*1/*2` or `*34/*39`: the caller's rare-allele list takes `*1/*2`. The control regions are uneven, and
+    /// the header shows a step that drops multi-mapped reads.
+    RareAllelePickInAPoorBam,
+    /// `*1/*146` or `*2/*43`: the sites are too far apart for one read. Seven PSV sites in a row upstream of
+    /// the gene carry the CYP2D7 base, which is what `--consistency-check` looks for. The spacer has the depth of
+    /// three copies, which does not fit two copies of CYP2D6 and is what `--spacer-cn-check` looks for.
+    TwoDiplotypesLeft,
+    /// `*1/*142` or `*10/*22`: reads over two sites 18 bases apart show which.
+    ReadsChooseTheDiplotype,
+    /// Three variants that no diplotype of the table carries together, and no base at the `*4` site.
+    NoExactMatchAndAnUnknownSite,
+}
+
+/// Which reads over CYP2D6 carry a changed base: those of one of the two copies, or all.
+#[derive(Clone, Copy, PartialEq)]
+enum Copies {
+    One,
+    Both,
+}
+
+/// The bases that differ from the reference in CYP2D6, as (1-based position, base, copies). By hand, from
+/// `CYP2D6_target_variant_38.txt` and, for the seven sites from 42131111 on, `CYP2D6_SNP_38.txt`.
+fn changed_bases(kind: Kind) -> &'static [(usize, u8, Copies)] {
+    use Copies::{Both, One};
+    match kind {
+        Kind::RareAllelePickInAPoorBam => &[(42_126_611, b'G', One), (42_127_941, b'A', One)],
+        Kind::TwoDiplotypesLeft => &[
+            (42_126_611, b'G', One), (42_127_941, b'A', One), (42_130_715, b'T', One),
+            (42_131_111, b'C', Both), (42_131_112, b'C', Both), (42_131_118, b'C', Both), (42_131_119, b'A', Both),
+            (42_131_122, b'C', Both), (42_131_125, b'G', Both), (42_131_145, b'C', Both),
+        ],
+        Kind::ReadsChooseTheDiplotype => &[
+            (42_126_611, b'G', One), (42_129_130, b'G', One), (42_129_754, b'A', One), (42_130_692, b'A', One),
+            (42_130_710, b'A', One),
+        ],
+        Kind::NoExactMatchAndAnUnknownSite => {
+            &[(42_127_941, b'A', One), (42_129_075, b'T', One), (42_130_715, b'T', One), (42_128_945, b'N', Both)]
+        }
+        _ => &[],
+    }
 }
 
 const NOISY_SITE: &str = "g.42127473C>T";
@@ -354,20 +398,47 @@ fn make_bam(dir: &Path, kind: Kind) -> PathBuf {
 
     // The reads: (index of the contig, 0-based start, bases).
     let mut reads: Vec<(usize, usize, Vec<u8>)> = Vec::new();
+    let mut controls = 0;
     for r in regions.iter().filter(|r| r.control) {
         let Some(tid) = tid_of(&r.contig) else { continue }; // chr22 is left out on purpose
-        for start in (r.start.div_ceil(STEP) * STEP..r.end).step_by(STEP) {
-            reads.push((tid, start, vec![b'N'; READ_LEN]));
+        let third = controls % 3; // used by the poor BAM only
+        controls += 1;
+        for (k, start) in (r.start.div_ceil(STEP) * STEP..r.end).step_by(STEP).enumerate() {
+            // The poor BAM: one control region in three lacks every fourth read, one in three has it twice.
+            let copies = match (kind, third, k % 4) {
+                (Kind::RareAllelePickInAPoorBam, 1, 0) => 0,
+                (Kind::RareAllelePickInAPoorBam, 2, 0) => 2,
+                _ => 1,
+            };
+            for _ in 0..copies {
+                reads.push((tid, start, vec![b'N'; READ_LEN]));
+            }
         }
     }
     if let Some(tid) = tid_of("chr22") {
         let first = W_START - 1; // 0-based start of the slice
         assert_eq!(first % STEP, 0, "the slice does not start on the grid of read starts");
-        for start in (first..=W_END - READ_LEN).step_by(STEP) {
-            reads.push((tid, start, seq[start - first..start - first + READ_LEN].to_vec()));
+        let spacer = regions.iter().find(|r| r.name == SPACER).expect("the spacer region");
+        for (k, start) in (first..=W_END - READ_LEN).step_by(STEP).enumerate() {
+            let bases = seq[start - first..start - first + READ_LEN].to_vec();
+            if kind == Kind::TwoDiplotypesLeft && spacer.start <= start && start < spacer.end && k % 2 == 0 {
+                reads.push((tid, start, bases.clone())); // the third copy of the spacer
+            }
+            reads.push((tid, start, bases));
         }
     }
     reads.sort_by_key(|r| (r.0, r.1));
+    if let Some(tid) = tid_of("chr22") {
+        for (i, read) in reads.iter_mut().enumerate().filter(|(_, r)| r.0 == tid) {
+            for &(at, base, copies) in changed_bases(kind) {
+                // Reads 0, 1, 4, 5, 8, 9, ... are copy one, so both strands of it are there.
+                let carries = copies == Copies::Both || (i / 2) % 2 == 0;
+                if carries && read.1 < at && at <= read.1 + READ_LEN {
+                    read.2[at - 1 - read.1] = base;
+                }
+            }
+        }
+    }
     if kind == Kind::OneAltReadAtANoisySite {
         let row = rows("CYP2D6_target_variant_38.txt").into_iter().find(|r| r[6] == NOISY_SITE).expect("the row of the noisy site");
         assert_eq!((pos(&row, 1), row[2].len(), row[4].len()), (NOISY_SITE_POS, 1, 1), "the row of the noisy site");
@@ -390,6 +461,13 @@ fn make_bam(dir: &Path, kind: Kind) -> PathBuf {
         sq.push_tag(b"SN", contig);
         sq.push_tag(b"LN", CONTIG_LEN[number - 1]);
         header.push_record(&sq);
+    }
+    if kind == Kind::RareAllelePickInAPoorBam {
+        let mut pg = bam::header::HeaderRecord::new(b"PG");
+        pg.push_tag(b"ID", "samtools");
+        pg.push_tag(b"PN", "samtools");
+        pg.push_tag(b"CL", "samtools view -b -q 1 in.bam");
+        header.push_record(&pg);
     }
     let path = dir.join(format!("{kind:?}.bam"));
     {
@@ -437,10 +515,12 @@ fn check_bam(path: &Path, contigs: &[String], regions: &[Region], kind: Kind, ma
         Some(got.iter().filter(|(t, p, _)| *t == tid && r.start <= *p && *p < r.end).count())
     };
     let (mut with_666, mut with_667) = (0, 0);
+    let poor = kind == Kind::RareAllelePickInAPoorBam;
     for r in regions.iter().filter(|r| r.control) {
         match count(r) {
             Some(666) => with_666 += 1,
             Some(667) => with_667 += 1,
+            Some(499 | 500 | 833 | 834) if poor => {} // a quarter of 666 or 667 reads away, or there twice
             None if kind == Kind::NoChr22 => {} // a control region on chr22, left out on purpose
             other => panic!("control region {}: {other:?} read starts, intended 666 or 667", r.name),
         }
@@ -448,29 +528,39 @@ fn check_bam(path: &Path, contigs: &[String], regions: &[Region], kind: Kind, ma
     let Some(chr22) = contigs.iter().position(|c| c == "chr22") else {
         return; // the checks for chr22 do not apply to the input without it
     };
-    assert_eq!(
-        (with_667, with_666),
-        (CONTROL_REGIONS_WITH_667, CONTROL_REGIONS_WITH_666),
-        "control regions with 667 and with 666 read starts"
-    );
+    if poor {
+        assert_eq!(with_667 + with_666, 17, "control regions left as they are in the poor BAM");
+    } else {
+        assert_eq!(
+            (with_667, with_666),
+            (CONTROL_REGIONS_WITH_667, CONTROL_REGIONS_WITH_666),
+            "control regions with 667 and with 666 read starts"
+        );
+    }
     for (name, intended) in GENE_REGIONS {
         let region = regions.iter().find(|r| r.name == name).unwrap_or_else(|| panic!("no region {name}"));
-        assert_eq!(count(region), Some(intended), "read starts in {name}");
+        let extra = if kind == Kind::TwoDiplotypesLeft && name == SPACER { EXTRA_SPACER_READS } else { 0 };
+        assert_eq!(count(region), Some(intended + extra), "read starts in {name}");
     }
-    assert_eq!(made.len(), READS_IN_ALL, "reads in all");
+    if !poor {
+        let extra = if kind == Kind::TwoDiplotypesLeft { EXTRA_SPACER_READS } else { 0 };
+        assert_eq!(made.len(), READS_IN_ALL + extra, "reads in all");
+    }
 
     for r in rows("CYP2D6_SNP_38.txt") {
         // the input broken on purpose carries the CYP2D7 base at the CYP2D6 position of these rows
         let changed = kind == Kind::Cyp2d7BasesAtPsvRows && r[2].len() == 1 && r[4].len() == 1;
         let listed = if changed { &r[4] } else { &r[2] };
         let at = pos(&r, 1) - 1; // 0-based
+        // a kind with changed bases: its own base is right there too
+        let own = changed_bases(kind).iter().find(|c| c.0 == at + 1).map(|c| c.1);
         let longest = listed.split(',').map(str::len).max().expect("a string");
         let mut covering = 0;
         for (tid, start, bases) in &got {
             if *tid == chr22 && *start <= at && at + longest <= *start + READ_LEN {
                 let here = &bases[at - start..];
                 assert!(
-                    listed.split(',').any(|s| here[..s.len()].eq_ignore_ascii_case(s.as_bytes())),
+                    listed.split(',').any(|s| here[..s.len()].eq_ignore_ascii_case(s.as_bytes())) || own == Some(here[0]),
                     "the read at {start} does not carry {listed} at the PSV position {}",
                     r[1]
                 );
@@ -487,6 +577,8 @@ struct Run {
     tsv: String,
     /// The last lines of the caller's log, for the message of a failed check.
     log_tail: String,
+    /// Every line of the log without its time, apart from the lines that name the flags or the output files.
+    log: Vec<String>,
 }
 
 /// Removes the work folder when the test ends, also when a check stops it.
@@ -524,6 +616,11 @@ fn run_binary(bam: &Path, out: &Path, flags: &[&str]) -> Run {
     let log = String::from_utf8_lossy(&output.stderr);
     let lines: Vec<&str> = log.lines().collect();
     let log_tail = lines[lines.len().saturating_sub(12)..].join("\n");
+    let log = lines
+        .iter()
+        .filter(|l| !l.contains("Experimental features: ") && !l.contains("Writing to "))
+        .map(|l| l.split_once(' ').map_or(*l, |(_, rest)| rest).to_owned())
+        .collect();
     let json_text = std::fs::read_to_string(out.join("s1.json"));
     let tsv = std::fs::read_to_string(out.join("s1.tsv"));
     Run {
@@ -531,6 +628,7 @@ fn run_binary(bam: &Path, out: &Path, flags: &[&str]) -> Run {
         json_text: json_text.unwrap_or_else(|e| panic!("s1.json: {e}; the caller's log ends:\n{log_tail}")),
         tsv: tsv.unwrap_or_else(|e| panic!("s1.tsv: {e}; the caller's log ends:\n{log_tail}")),
         log_tail,
+        log,
     }
 }
 
@@ -674,6 +772,7 @@ fn a_header_without_chr22_gives_no_call() {
 
 /// Item 4: each flag of the classes "log only" and "JSON block only" leaves the TSV as it is, and the JSON
 /// as it is apart from `Flags` and the flag's own block.
+/// `--split-filter` adds two keys; its own tests below (`with_split_filter`) compare byte by byte.
 #[test]
 fn log_only_and_json_block_flags_change_no_output_but_their_own() {
     let dir = std::env::temp_dir().join(format!("cyrius_whole_output_flags_{}", std::process::id()));
@@ -850,3 +949,93 @@ const DIPLOTYPE_LIST: &str = r#"{
  "Sites_masked": [],
  "No_counts": ["exon9gc"]
 }"#;
+
+/// Runs the binary on a BAM of `kind` with `flags`, without and with `--split-filter`. The flag must add its two
+/// keys before the trust keys and change nothing else: no byte of the JSON or the TSV, and no line of the log.
+/// Returns the record and its two new fields as text (`null` for a no-call).
+fn with_split_filter(kind: Kind, flags: &[&str]) -> (serde_json::Value, String, String) {
+    let name = format!("cyrius_whole_output_split_{kind:?}{}_{}", flags.concat(), std::process::id());
+    let dir = std::env::temp_dir().join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("make the work folder");
+    let _work = WorkFolder(dir.clone());
+    let bam = make_bam(&dir, kind);
+    let plain = run_binary(&bam, &dir.join("out_plain"), flags);
+    let run = run_binary(&bam, &dir.join("out_split"), &[flags, &["--split-filter"]].concat());
+    assert!(plain.success && run.success, "exit status; the caller's log ends:\n{}", run.log_tail);
+    let rec = record(&run);
+    for key in ["Data_filter", "Genotype_filter"] {
+        assert!(rec.get(key).is_some(), "{key} is not in the record with the flag");
+        assert!(record(&plain).get(key).is_none(), "{key} is in the record without the flag");
+    }
+    let (data, genotype) = (rec["Data_filter"].to_string(), rec["Genotype_filter"].to_string());
+    let added = format!("\"Data_filter\":{data},\"Genotype_filter\":{genotype},\"No_call\":");
+    assert_eq!(run.json_text.matches(&added).count(), 1, "the two keys sit just before No_call");
+    let without = run.json_text.replace(&added, "\"No_call\":").replace("\"split_filter\":true", "\"split_filter\":false");
+    assert!(without == plain.json_text, "{kind:?} {flags:?}: the JSON apart from the two keys and Flags.split_filter");
+    assert_eq!(run.tsv, plain.tsv, "{kind:?} {flags:?}: the TSV");
+    assert!(run.log.iter().any(|l| l.contains("confidence: ")), "the log was read");
+    assert_eq!(run.log, plain.log, "{kind:?} {flags:?}: the log");
+    (rec, data.trim_matches('"').to_owned(), genotype.trim_matches('"').to_owned())
+}
+
+/// The three opt-in checks of the data. With `--split-filter` two of them also run on calls whose `Filter` they
+/// may not replace.
+const DATA_CHECKS: [&str; 3] = ["--spacer-cn-check", "--consistency-check", "--zone-filter"];
+
+/// Runs `kind` alone and with the three data checks, and compares with the values written by hand:
+/// `Genotype`, `Filter`, `Data_filter` and `Genotype_filter`.
+fn check_split_filter(kind: Kind, want: [&str; 4], want_with_data_checks: [&str; 4]) {
+    for (flags, want) in [(&[][..], want), (&DATA_CHECKS[..], want_with_data_checks)] {
+        let (rec, data, genotype) = with_split_filter(kind, flags);
+        let text = |key: &str| rec[key].as_str().unwrap_or("null").to_owned();
+        assert_eq!([text("Genotype"), text("Filter"), data, genotype], want, "{kind:?} {flags:?}");
+    }
+}
+
+#[test]
+fn split_filter_on_a_clean_call_is_pass_twice() {
+    let want = ["*1/*1", "PASS", "PASS", "PASS"];
+    check_split_filter(Kind::Good, want, want);
+}
+
+#[test]
+fn split_filter_on_a_no_call_is_null_twice() {
+    let want = ["null", "null", "null", "null"];
+    check_split_filter(Kind::NoChr22, want, want);
+}
+
+/// The case of section 5 of the design page: `Filter` shows one reason, the two fields show all three.
+#[test]
+fn split_filter_shows_the_two_data_reasons_and_the_choice_that_filter_hides() {
+    let want = ["*1/*2", "LowQ_coverage_MAD", "LowQ_coverage_MAD;Multimapper_depleted", "Chosen_by_frequency"];
+    check_split_filter(Kind::RareAllelePickInAPoorBam, want, want);
+}
+
+/// On a call with several diplotypes `Filter` never shows a data reason. `Data_filter` shows both that fail.
+#[test]
+fn split_filter_shows_the_failed_data_checks_on_a_call_with_two_diplotypes() {
+    let several = "More_than_one_possible_genotype";
+    check_split_filter(
+        Kind::TwoDiplotypesLeft,
+        ["*1/*146;*2/*43", several, "PASS", several],
+        ["*1/*146;*2/*43", several, "Spacer_CN_inconsistent;Conversion_map_chimeric_in_cn2", several],
+    );
+    // Each check alone. The zone filter has nothing to say about this input.
+    for (flag, want) in DATA_CHECKS.into_iter().zip(["Spacer_CN_inconsistent", "Conversion_map_chimeric_in_cn2", "PASS"]) {
+        assert_eq!(with_split_filter(Kind::TwoDiplotypesLeft, &[flag]).1, want, "{flag}");
+    }
+}
+
+#[test]
+fn split_filter_shows_that_reads_chose_the_diplotype_of_a_pass() {
+    let want = ["*1/*142", "PASS", "PASS", "Chosen_by_reads"];
+    check_split_filter(Kind::ReadsChooseTheDiplotype, want, want);
+}
+
+#[test]
+fn split_filter_lists_an_unknown_site_and_a_fuzzy_match_side_by_side() {
+    let several = "More_than_one_possible_genotype";
+    let want = ["*1/*46;*43/*45;*12/*43", several, "Unknown_sites_unmatched", "More_than_one_possible_genotype;Fuzzy_match"];
+    check_split_filter(Kind::NoExactMatchAndAnUnknownSite, want, want);
+}
