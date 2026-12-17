@@ -1,5 +1,5 @@
 use crate::caller::fuzzy_match;
-use crate::types::{FeatureFlags, RawStarCall, RepairNote, StarCall, StarCombinations};
+use crate::types::{FeatureFlags, MatcherChoices, RawStarCall, RepairNote, StarCall, StarCombinations};
 use std::collections::HashMap;
 
 /// Direct genotype calls for certain CNV tags.
@@ -222,13 +222,19 @@ fn get_star_cn1(var_observed: &[String], unknown: &[String], dic: &HashMap<Strin
     }
 }
 
-/// Star allele call for star68-related CN=1 cases (dhap dictionary).
+/// Whether the rare-allele list gave this answer. In `get_star` that is the one route that writes `pick_common_allele`.
+fn picked_by_frequency(call: &RawStarCall) -> bool {
+    call.call_info.as_deref() == Some("pick_common_allele")
+}
+
+/// Star allele call for star68-related CN=1 cases (dhap dictionary). One copy has one answer per set of variants, so
+/// unlike in `call_star68` the rare-allele list never narrows a single try.
 fn call_star68_cn1(
     var_observed: &mut Vec<String>,
     unknown: &[String],
     cnvcall: &str,
     dic: &HashMap<String, String>,
-) -> RawStarCall {
+) -> (RawStarCall, MatcherChoices) {
     let mut matchtag = vec![get_star_cn1(var_observed, unknown, dic)];
     let cn = cnvcall.split('_').filter(|&s| s == "star68").count();
     let count0692 = var_observed
@@ -244,7 +250,7 @@ fn call_star68_cn1(
     }
 
     if matchtag.len() == 1 {
-        return matchtag.remove(0);
+        return (matchtag.remove(0), MatcherChoices::default());
     }
 
     let num_match = matchtag
@@ -252,11 +258,11 @@ fn call_star68_cn1(
         .filter(|t| t.call_info.as_deref() != Some("no_match"))
         .count();
     if num_match == 0 {
-        return RawStarCall {
+        return (RawStarCall {
             call_info: Some("no_match".to_string()),
             candidate: vec![],
             star_call: vec![],
-        };
+        }, MatcherChoices::default());
     }
 
     let mut hap_list: Vec<String> = Vec::new();
@@ -265,22 +271,22 @@ fn call_star68_cn1(
     }
     let unique: std::collections::HashSet<&String> = hap_list.iter().collect();
     if unique.len() == 1 {
-        return RawStarCall {
+        return (RawStarCall {
             call_info: Some("unique_match".to_string()),
             candidate: hap_list.clone(),
             star_call: vec![hap_list[0].clone()],
-        };
+        }, MatcherChoices::default());
     }
 
     if !unknown.is_empty() {
         // Unknown sites: report every candidate rather than picking by rule.
         let mut all: Vec<String> = unique.into_iter().cloned().collect();
         all.sort();
-        return RawStarCall {
+        return (RawStarCall {
             call_info: Some("more_than_one_match".to_string()),
             candidate: hap_list.clone(),
             star_call: all,
-        };
+        }, MatcherChoices::default());
     }
 
     let non_rare: Vec<String> = hap_list
@@ -290,18 +296,18 @@ fn call_star68_cn1(
         .collect();
     let unique_nr: std::collections::HashSet<&String> = non_rare.iter().collect();
     if unique_nr.len() == 1 {
-        return RawStarCall {
+        return (RawStarCall {
             call_info: Some("pick_common_allele".to_string()),
             candidate: hap_list,
             star_call: vec![non_rare[0].clone()],
-        };
+        }, MatcherChoices { by_frequency: true, ..Default::default() });
     }
 
-    RawStarCall {
+    (RawStarCall {
         call_info: Some("pick_common_allele".to_string()),
         candidate: hap_list.clone(),
         star_call: vec![hap_list.last().unwrap().clone()],
-    }
+    }, MatcherChoices { by_rule: true, ..Default::default() })
 }
 
 /// Star allele call for star68-related cases.
@@ -310,7 +316,7 @@ fn call_star68(
     unknown: &[String],
     cnvcall: &str,
     dic: &HashMap<String, Vec<String>>,
-) -> RawStarCall {
+) -> (RawStarCall, MatcherChoices) {
     let mut matchtag = vec![get_star(var_observed, unknown, dic)];
     let cn = cnvcall.split('_').filter(|&s| s == "star68").count();
     let count0692 = var_observed
@@ -325,8 +331,10 @@ fn call_star68(
         matchtag.push(get_star(var_observed, unknown, dic));
     }
 
+    // A try that the rare-allele list narrowed: its answer is a choice, whatever `call_info` says below.
+    let by_frequency = matchtag.iter().any(picked_by_frequency);
     if matchtag.len() == 1 {
-        return matchtag.remove(0);
+        return (matchtag.remove(0), MatcherChoices { by_frequency, ..Default::default() });
     }
 
     let num_match = matchtag
@@ -334,11 +342,11 @@ fn call_star68(
         .filter(|t| t.call_info.as_deref() != Some("no_match"))
         .count();
     if num_match == 0 {
-        return RawStarCall {
+        return (RawStarCall {
             call_info: Some("no_match".to_string()),
             candidate: vec![],
             star_call: vec![],
-        };
+        }, MatcherChoices::default());
     }
 
     let mut hap_list: Vec<String> = Vec::new();
@@ -346,30 +354,30 @@ fn call_star68(
         hap_list.extend(tag.star_call.iter().cloned());
     }
     if hap_list.is_empty() {
-        return RawStarCall {
+        return (RawStarCall {
             call_info: Some("no_match".to_string()),
             candidate: vec![],
             star_call: vec![],
-        };
+        }, MatcherChoices::default());
     }
     let unique: std::collections::HashSet<&String> = hap_list.iter().collect();
     if unique.len() == 1 {
-        return RawStarCall {
+        return (RawStarCall {
             call_info: Some("unique_match".to_string()),
             candidate: hap_list.clone(),
             star_call: vec![hap_list[0].clone()],
-        };
+        }, MatcherChoices { by_frequency, ..Default::default() });
     }
 
     if !unknown.is_empty() {
         // Unknown sites: report every candidate rather than picking by rule.
         let mut all: Vec<String> = unique.into_iter().cloned().collect();
         all.sort();
-        return RawStarCall {
+        return (RawStarCall {
             call_info: Some("more_than_one_match".to_string()),
             candidate: hap_list.clone(),
             star_call: all,
-        };
+        }, MatcherChoices::default());
     }
 
     let non_rare: Vec<String> = hap_list
@@ -379,19 +387,19 @@ fn call_star68(
         .collect();
     let unique_nr: std::collections::HashSet<&String> = non_rare.iter().collect();
     if unique_nr.len() == 1 {
-        return RawStarCall {
+        return (RawStarCall {
             call_info: Some("pick_common_allele".to_string()),
             candidate: hap_list,
             star_call: vec![non_rare[0].clone()],
-        };
+        }, MatcherChoices { by_frequency: true, ..Default::default() });
     }
 
     // The one with g.42130692G>A removed is the most likely
-    RawStarCall {
+    (RawStarCall {
         call_info: Some("pick_common_allele".to_string()),
         candidate: hap_list.clone(),
         star_call: vec![hap_list.last().unwrap().clone()],
-    }
+    }, MatcherChoices { by_frequency, by_rule: true, ..Default::default() })
 }
 
 /// Return the variant table to use for each CNV/hybrid group. The tag -> table map
@@ -972,6 +980,7 @@ pub fn match_star(
             unknown_sites_unmatched: false,
             unknown_sites_ambiguous: false,
             repair: None,
+            choices: MatcherChoices::default(),
         };
     }
 
@@ -981,7 +990,7 @@ pub fn match_star(
     if uses_cn1_dic(cnvcall) {
         if cnvcall.contains("star68") {
             // star5_star68, star13_star68: use call_star68_cn1 for iterative matching
-            let mut matchtag = call_star68_cn1(var_observed, &unknown, cnvcall, &star_combinations.dhap);
+            let (mut matchtag, choices) = call_star68_cn1(var_observed, &unknown, cnvcall, &star_combinations.dhap);
             let unknown_sites_unmatched =
                 !unknown.is_empty() && matchtag.call_info.as_deref() == Some("no_match");
             let unknown_sites_ambiguous = !unknown.is_empty() && matchtag.star_call.len() > 1;
@@ -1001,6 +1010,7 @@ pub fn match_star(
                 unknown_sites_unmatched,
                 unknown_sites_ambiguous,
                 repair: None,
+                choices,
             };
         }
         let mut matchtag = get_star_cn1(var_observed, &unknown, &star_combinations.dhap);
@@ -1023,6 +1033,7 @@ pub fn match_star(
             unknown_sites_unmatched,
             unknown_sites_ambiguous,
             repair: None,
+            choices: MatcherChoices::default(),
         };
     }
 
@@ -1037,6 +1048,7 @@ pub fn match_star(
                 unknown_sites_unmatched: false,
                 unknown_sites_ambiguous: false,
                 repair: None,
+                choices: MatcherChoices::default(),
             }
         }
     };
@@ -1083,6 +1095,7 @@ pub fn match_star(
                     unknown_sites_unmatched,
                     unknown_sites_ambiguous,
                     repair,
+                    choices: MatcherChoices::default(),
                 };
             }
         }
@@ -1097,6 +1110,7 @@ pub fn match_star(
         let final_call = &matchtag.star_call;
         let mut final_call_clean = get_final_call_clean(final_call, cnvcall, spacer_cn);
         let call_info = matchtag.call_info.clone();
+        let mut choices = MatcherChoices { by_frequency: picked_by_frequency(&matchtag), ..Default::default() };
 
         // Resolve ambiguous cn2 cases with haplotype info
         // These two cn2 ambiguities are resolved by targeted read-phase
@@ -1107,11 +1121,13 @@ pub fn match_star(
         // validate delegating them to the resolver.
         if call_info.as_deref() == Some("more_than_one_match") && cnvcall == "cn2" {
             if let Some(fcc) = final_call_clean.as_deref() {
-                final_call_clean = Some(apply_cn2_phase_rules(
+                let kept = apply_cn2_phase_rules(
                     fcc,
                     var42126938_g_haplotype,
                     var42127803_diff_haplotype,
-                ));
+                );
+                choices.by_reads = kept != fcc;
+                final_call_clean = Some(kept);
             }
         }
 
@@ -1123,10 +1139,11 @@ pub fn match_star(
             unknown_sites_unmatched,
             unknown_sites_ambiguous,
             repair: None,
+            choices,
         }
     } else {
         let mut var_observed_68 = var_observed.clone();
-        let matchtag = call_star68(&mut var_observed_68, &unknown, cnvcall, dic);
+        let (matchtag, choices) = call_star68(&mut var_observed_68, &unknown, cnvcall, dic);
         let unknown_sites_unmatched =
             !unknown.is_empty() && matchtag.call_info.as_deref() == Some("no_match");
         let unknown_sites_ambiguous = !unknown.is_empty() && matchtag.star_call.len() > 1;
@@ -1140,6 +1157,7 @@ pub fn match_star(
             unknown_sites_unmatched,
             unknown_sites_ambiguous,
             repair: None,
+            choices,
         }
     }
 }
@@ -1147,6 +1165,55 @@ pub fn match_star(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Which step chose, on the real tables. `Call_info` alone does not say it: a `*68` call that the rare-allele
+    /// list narrowed can read `unique_match`, and the cn2 phase rules leave `more_than_one_match`.
+    #[test]
+    fn each_step_that_chooses_one_diplotype_leaves_its_mark() {
+        use crate::caller::construct_star_table::{get_hap_table, TableKind};
+        let c = get_hap_table(crate::data::STAR_TABLE, &[TableKind::Dhap2]);
+        let exon9 = crate::types::Exon9Values {
+            exon9_cn: None, exon9cn_in_consensus: None, exon9_raw_site1: 0.0, exon9_raw_site2: 0.0,
+        };
+        let features = FeatureFlags {
+            strand_bias_all: false, fuzzy_match: true, phase_disambiguate: false,
+            phase_readpair: false, changepoint_hybrid: false, het_check: false,
+            spacer_cn_check: false, consistency_check: false, hmm_cnv: false,
+            clip_evidence: false, d7_depth: false, kmer_validation: false, candidate_ranking: false, evidence_table: false, zone_filter: false, diplotype_list: false,
+        };
+        let (exon9_site, r296c, splice, s486t, p34s) =
+            ("g.42126611C>G", "g.42127941G>A", "g.42128945C>T", "g.42129130C>G", "g.42130692G>A");
+        let none = MatcherChoices::default();
+        let by_frequency = MatcherChoices { by_frequency: true, ..none };
+        let by_rule = MatcherChoices { by_rule: true, ..none };
+        let by_reads = MatcherChoices { by_reads: true, ..none };
+        let star41 = "g.42127803C>T";
+        // (CNV tag, variants seen, what the reads say at g.42127803C>T, the call, its Call_info, the marks)
+        type Case<'a> = (&'a str, &'a [&'a str], Option<bool>, &'a str, &'a str, MatcherChoices);
+        let cases: [Case; 12] = [
+            ("cn2", &[splice, "g.42128936-42128937insGGGGCGAAA"], None, "*145/*4", "unique_match", none),
+            ("cn2", &[exon9_site, r296c], None, "*1/*2", "pick_common_allele", by_frequency),
+            ("cn2", &[exon9_site, star41, r296c, s486t], None, "*119/*2;*1/*41", "more_than_one_match", none),
+            ("cn2", &[exon9_site, star41, r296c, s486t], Some(true), "*119/*2", "more_than_one_match", by_reads),
+            ("cn2", &[exon9_site, star41, r296c, s486t], Some(false), "*1/*41", "more_than_one_match", by_reads),
+            ("star5_star68", &[exon9_site, s486t, p34s], None, "*68/*10", "pick_common_allele", by_frequency),
+            ("star5_star68", &[exon9_site, star41, r296c, s486t, p34s], None, "*68/*41", "pick_common_allele", by_rule),
+            ("star68", &[exon9_site, r296c], None, "*1_*2_*68", "pick_common_allele", by_frequency),
+            ("star68", &[exon9_site, s486t, p34s], None, "*1_*10_*68", "pick_common_allele", by_frequency),
+            ("star68", &[exon9_site, r296c, "g.42129075C>T", s486t, "g.42130715C>T", p34s], None,
+             "*43/*68+*45", "pick_common_allele", by_rule),
+            ("star68", &[exon9_site, exon9_site, r296c, splice, s486t, s486t, p34s], None,
+             "*2/*68+*4", "unique_match", by_frequency),
+            ("star68", &[exon9_site, exon9_site, r296c, splice, s486t, s486t, p34s, p34s], None,
+             "*2/*68+*4", "pick_common_allele", MatcherChoices { by_frequency: true, by_rule: true, ..none }),
+        ];
+        for (tag, variants, signal, call, info, choices) in cases {
+            let got = match_star(&mut obs(variants), &[], tag, None, &c, &exon9, None, signal, &features);
+            assert_eq!(got.clean_call.as_deref(), Some(call), "{tag} {variants:?}");
+            assert_eq!(got.call_info.as_deref(), Some(info), "{tag} {variants:?}");
+            assert_eq!(got.choices, choices, "{tag} {variants:?}");
+        }
+    }
 
     #[test]
     fn unknown_phase_keeps_both_diplotypes() {
@@ -1367,9 +1434,9 @@ mod tests {
         // the "last one is most likely" rule picks one; masked, both are kept.
         let d = dic(&[("g.42130692G>A_g.X", &["*68_*4"]), ("g.X", &["*68_*2"])]);
         let mut v = obs(&["g.42130692G>A", "g.X"]);
-        let picked = call_star68(&mut v.clone(), &[], "star68", &d);
+        let (picked, _) = call_star68(&mut v.clone(), &[], "star68", &d);
         assert_eq!(picked.star_call.len(), 1);
-        let kept = call_star68(&mut v, &obs(&["g.Y"]), "star68", &d);
+        let (kept, _) = call_star68(&mut v, &obs(&["g.Y"]), "star68", &d);
         assert_eq!(kept.star_call, obs(&["*2_*68", "*4_*68"]), "{:?}", kept.star_call);
         assert_eq!(kept.call_info.as_deref(), Some("more_than_one_match"));
     }
@@ -1382,9 +1449,9 @@ mod tests {
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
         let v = obs(&["g.42130692G>A", "g.X"]);
-        let picked = call_star68_cn1(&mut v.clone(), &[], "star5_star68", &d);
+        let (picked, _) = call_star68_cn1(&mut v.clone(), &[], "star5_star68", &d);
         assert_eq!(picked.star_call.len(), 1);
-        let kept = call_star68_cn1(&mut v.clone(), &obs(&["g.Y"]), "star5_star68", &d);
+        let (kept, _) = call_star68_cn1(&mut v.clone(), &obs(&["g.Y"]), "star5_star68", &d);
         assert_eq!(kept.star_call, obs(&["*2", "*68"]));
         assert_eq!(kept.call_info.as_deref(), Some("more_than_one_match"));
     }
@@ -1395,7 +1462,7 @@ mod tests {
         // matches only rare-allele candidates.
         let d = dic(&[("g.X", &["*34_*1", "*39_*1"])]);
         let mut vars = vec!["g.42130692G>A".to_string(), "g.X".to_string()];
-        let out = call_star68(&mut vars, &[], "star68", &d);
+        let (out, _) = call_star68(&mut vars, &[], "star68", &d);
         assert!(!out.star_call.is_empty());
     }
 

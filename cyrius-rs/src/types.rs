@@ -280,6 +280,17 @@ pub struct RepairNote {
     pub alternatives: Vec<String>,
 }
 
+/// Which steps inside the matcher chose one diplotype among several. Read only by `--split-filter`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MatcherChoices {
+    /// The rare-allele list (`RARE_ALLELES`) dropped the other diplotypes.
+    pub by_frequency: bool,
+    /// The `*68` route took the last entry of its list.
+    pub by_rule: bool,
+    /// A cn2 phase rule dropped a diplotype on read-backed phasing.
+    pub by_reads: bool,
+}
+
 /// Final star allele call result
 #[derive(Debug, Clone)]
 pub struct StarCall {
@@ -299,6 +310,8 @@ pub struct StarCall {
     pub unknown_sites_ambiguous: bool,
     /// Set only when the retry that adds one copy gave the call.
     pub repair: Option<RepairNote>,
+    /// Which steps chose among several diplotypes.
+    pub choices: MatcherChoices,
 }
 
 /// Compact, serializable summary of k-mer validation for the output.
