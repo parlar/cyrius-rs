@@ -593,6 +593,35 @@ fn insert_trust_keys(call_json: &mut serde_json::Value, call: &D6Call) {
     record.insert("Structure_vote".to_string(), structure_vote_json(call));
 }
 
+/// The `Filter` values that `--spacer-cn-check` and `--consistency-check` may replace.
+fn checks_may_replace(filter: &str) -> bool {
+    matches!(filter, "PASS" | "Fuzzy_match" | "Unknown_sites_unmatched" | "Unknown_sites_resolved")
+}
+
+/// The `Filter` after `--spacer-cn-check` and `--consistency-check`: the first failed check replaces a `Filter` that
+/// they may replace. Every failed check goes into `facts` for `--split-filter`. `consistency` runs the consistency
+/// checks, quiet or not; without `split_filter` it is called only when its answer can change the `Filter`.
+fn apply_data_checks(
+    mut filter: String,
+    spacer_misfit: bool,
+    consistency: Option<impl FnOnce(bool) -> Vec<String>>,
+    split_filter: bool,
+    facts: &mut FilterFacts,
+) -> String {
+    facts.spacer_cn_inconsistent = spacer_misfit;
+    if spacer_misfit && checks_may_replace(&filter) {
+        filter = "Spacer_CN_inconsistent".to_string();
+    }
+    let replaces = checks_may_replace(&filter);
+    if let Some(run) = consistency.filter(|_| replaces || split_filter) {
+        facts.consistency_flags = run(!replaces);
+        if let (true, Some(first)) = (replaces, facts.consistency_flags.first()) {
+            filter = first.clone();
+        }
+    }
+    filter
+}
+
 /// Whether a step that turned the `;`-joined call `before` into `after`
 /// narrowed it, i.e. left fewer options.
 fn narrows_call(before: &str, after: &str) -> bool {
@@ -890,6 +919,7 @@ fn d6_star_caller(
             no_call_reason: Some(reason),
             repair: None,
             structure_vote: None,
+            filter_facts: FilterFacts::default(),
         };
     }
 
@@ -1121,6 +1151,7 @@ fn d6_star_caller(
             no_call_reason: Some(NoCallReason::CnvGroupNotReportable { tag: cnvtag.clone() }),
             repair: None,
             structure_vote: Some(structure_vote),
+            filter_facts: FilterFacts::default(),
         };
     }
 
@@ -1418,77 +1449,53 @@ fn d6_star_caller(
         }
     }
 
-    // Feature: spacer_cn_check — flag calls where spacer CN is inconsistent with CNV group
-    // total_cn - spacer_cn = D6 exon9 copy number. Expected values per CNV group:
-    //   cn2=2, cn3=3, cn4=4, cn5=5, cn6=6
-    //   star5=1, star5_star5=0
-    //   exon9hyb=2, exon9hyb_exon9hyb=2, exon9hyb_exon9hyb_exon9hyb=2
-    //   dup_exon9hyb=3, dup_star68=3
-    //   star68: skip (variable, 1 or 2)
-    //   star13/star13intron1 variants: skip (insufficient data)
-    if features.spacer_cn_check {
-        if let Some(ref filter) = genotype_filter {
-            if filter == "PASS" || filter == "Fuzzy_match" || filter == "Unknown_sites_unmatched" || filter == "Unknown_sites_resolved" {
-                if let Some(sp_cn) = raw_cn_call.spacer_cn {
-                    let expected_diff: Option<u32> = match cnvtag_str.as_str() {
-                        "cn2" => Some(2),
-                        "cn3" => Some(3),
-                        "cn4" => Some(4),
-                        "cn5" => Some(5),
-                        "cn6" => Some(6),
-                        "star5" => Some(1),
-                        "star5_star5" => Some(0),
-                        "exon9hyb" | "exon9hyb_exon9hyb"
-                        | "exon9hyb_exon9hyb_exon9hyb"
-                        | "exon9hyb_exon9hyb_exon9hyb_exon9hyb" => Some(2),
-                        "exon9hyb_star5" => Some(1),
-                        "dup_exon9hyb" | "dup_star68" => Some(3),
-                        "exon9hyb_star68" => Some(2),
-                        "star68_star68" | "star68_star68_star68"
-                        | "star68_star68_star68_star68" => Some(2),
-                        _ => None, // star68, star13 variants — skip
-                    };
-                    if let Some(expected) = expected_diff {
-                        let observed = total_cn.saturating_sub(sp_cn);
-                        if observed != expected {
-                            log::info!(
-                                "spacer_cn_check: inconsistent — CNV group '{}' expects \
-                                 total_cn - spacer_cn = {}, got {} - {} = {}, flagging as uncertain",
-                                cnvtag_str, expected, total_cn, sp_cn, observed,
-                            );
-                            genotype_filter = Some("Spacer_CN_inconsistent".to_string());
-                        }
-                    }
-                }
-            }
-        }
-    }
+    // What `--split-filter` shows beside the Filter.
+    let mut filter_facts = FilterFacts {
+        unknown_sites_unmatched: star_called.unknown_sites_unmatched,
+        unknown_sites_ambiguous: star_called.unknown_sites_ambiguous,
+        choices: star_called.choices,
+        ..FilterFacts::default()
+    };
 
-    // Feature: consistency_check — post-hoc validation of the final call
-    if features.consistency_check {
-        if let Some(ref filter) = genotype_filter {
-            if filter == "PASS" || filter == "Fuzzy_match" || filter == "Unknown_sites_unmatched" || filter == "Unknown_sites_resolved" {
-                let consistency = cyrius_rs::caller::consistency::run_consistency_checks(
-                    &snp_d6, &snp_d7,
-                    &var_alt, &var_ref, &params.var_list,
-                    &cnvtag_str, total_cn,
-                    final_star_allele_call.as_deref(),
-                    &params.star_combinations,
-                    &snp_crossing,
-                );
-
-                // Pick the first failing check to use as the filter
-                if let Some(ref flag) = consistency.crossing_flag {
-                    genotype_filter = Some(flag.clone());
-                } else if let Some(ref flag) = consistency.conversion_map_flag {
-                    genotype_filter = Some(flag.clone());
-                } else if let Some(ref flag) = consistency.mismatch_flag {
-                    genotype_filter = Some(flag.clone());
-                } else if let Some(ref flag) = consistency.balance_flag {
-                    genotype_filter = Some(flag.clone());
-                }
-            }
+    // Features: spacer_cn_check — flag calls where spacer CN is inconsistent with CNV group
+    // (`consistency::spacer_misfit` holds the expected values); consistency_check — post-hoc validation of the
+    // final call.
+    if let Some(filter) = genotype_filter.take() {
+        use cyrius_rs::caller::consistency;
+        let spacer = if features.spacer_cn_check {
+            consistency::spacer_misfit(&cnvtag_str, total_cn, raw_cn_call.spacer_cn)
+        } else {
+            None
+        };
+        // Two of the consistency checks need one diplotype. A Filter that they may replace always has one.
+        let one_diplotype = final_star_allele_call.as_deref().filter(|call| call.contains('/') && !call.contains(';'));
+        let run_consistency = |quiet: bool| {
+            consistency::run_consistency_checks(
+                &snp_d6, &snp_d7,
+                &var_alt, &var_ref, &params.var_list,
+                &cnvtag_str, total_cn,
+                one_diplotype,
+                &params.star_combinations,
+                &snp_crossing,
+                quiet,
+            )
+            .flags()
+        };
+        let filter = apply_data_checks(
+            filter,
+            spacer.is_some(),
+            features.consistency_check.then_some(run_consistency),
+            false, // Task 4 passes the flag
+            &mut filter_facts,
+        );
+        if let (Some((expected, observed)), "Spacer_CN_inconsistent") = (spacer, filter.as_str()) {
+            log::info!(
+                "spacer_cn_check: inconsistent — CNV group '{}' expects \
+                 total_cn - spacer_cn = {}, got {} - {} = {}, flagging as uncertain",
+                cnvtag_str, expected, total_cn, raw_cn_call.spacer_cn.unwrap_or(0), observed,
+            );
         }
+        genotype_filter = Some(filter);
     }
 
     // Feature: candidate_ranking. Output only (spec 2026-11-05-candidate-ranking-design.md).
@@ -1583,6 +1590,7 @@ fn d6_star_caller(
         no_call_reason,
         repair: star_called.repair,
         structure_vote: Some(structure_vote),
+        filter_facts,
     }
 }
 
@@ -2113,6 +2121,43 @@ mod tests {
         assert!(!f.evidence_table && !f.zone_filter && !f.candidate_ranking, "--diplotype-list sets no other flag");
         assert_eq!(feature_flags_json(&f)["diplotype_list"], serde_json::json!(true));
         assert_eq!(feature_flags_json(&feature_flags(&parse(&[]).unwrap()))["diplotype_list"], serde_json::json!(false));
+    }
+
+    /// Both opt-in checks fail on every `Filter` the first step can give. By hand: they replace the same four labels
+    /// as before `--split-filter`, the spacer check first, and the facts keep both. Without `--split-filter` the
+    /// consistency checks do not run when they cannot change the `Filter`, and when they run for the facts alone
+    /// they are quiet.
+    #[test]
+    fn the_data_checks_replace_four_labels_and_keep_every_failed_check() {
+        let two = || vec!["Conversion_map_chimeric_in_cn2".to_string(), "Allele_balance_deviation_35pct".to_string()];
+        for (label, replaceable) in [
+            ("PASS", true), ("Fuzzy_match", true), ("Unknown_sites_unmatched", true), ("Unknown_sites_resolved", true),
+            ("More_than_one_possible_genotype", false), ("Not_assigned_to_haplotypes", false), ("LowQ_high_CN", false),
+        ] {
+            for split in [false, true] {
+                for spacer in [false, true] {
+                    let mut facts = FilterFacts::default();
+                    let mut quiet = None;
+                    let run = |q: bool| { quiet = Some(q); two() };
+                    let filter = apply_data_checks(label.to_string(), spacer, Some(run), split, &mut facts);
+                    let what = format!("{label}, split {split}, spacer {spacer}");
+                    let want = match (replaceable, spacer) {
+                        (false, _) => label,
+                        (true, true) => "Spacer_CN_inconsistent",
+                        (true, false) => "Conversion_map_chimeric_in_cn2",
+                    };
+                    assert_eq!(filter, want, "{what}");
+                    assert_eq!(facts.spacer_cn_inconsistent, spacer, "{what}");
+                    let can_replace = replaceable && !spacer;
+                    assert_eq!(quiet, (can_replace || split).then_some(!can_replace), "{what}");
+                    assert_eq!(facts.consistency_flags, if can_replace || split { two() } else { vec![] }, "{what}");
+                }
+            }
+        }
+        // No check on: nothing changes.
+        let mut facts = FilterFacts::default();
+        assert_eq!(apply_data_checks("PASS".to_string(), false, None::<fn(bool) -> Vec<String>>, true, &mut facts), "PASS");
+        assert_eq!(facts, FilterFacts::default());
     }
 
     fn empty_star_combinations() -> StarCombinations {

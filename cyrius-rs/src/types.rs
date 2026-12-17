@@ -291,6 +291,20 @@ pub struct MatcherChoices {
     pub by_reads: bool,
 }
 
+/// What `--split-filter` needs from `d6_star_caller` and no other field of `D6Call` holds.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FilterFacts {
+    /// See `StarCall::unknown_sites_unmatched`.
+    pub unknown_sites_unmatched: bool,
+    /// See `StarCall::unknown_sites_ambiguous`.
+    pub unknown_sites_ambiguous: bool,
+    pub choices: MatcherChoices,
+    /// `--spacer-cn-check` found a spacer copy number that does not fit the CNV group.
+    pub spacer_cn_inconsistent: bool,
+    /// Every label `--consistency-check` gave, in the order of the checks.
+    pub consistency_flags: Vec<String>,
+}
+
 /// Final star allele call result
 #[derive(Debug, Clone)]
 pub struct StarCall {
@@ -428,6 +442,8 @@ pub struct D6Call {
     /// What the structure vote saw (`Structure_vote`). `None` when the run
     /// ended before the vote ran.
     pub structure_vote: Option<StructureVote>,
+    /// Read only by `--split-filter`.
+    pub filter_facts: FilterFacts,
 }
 
 impl D6Call {
@@ -468,6 +484,7 @@ impl D6Call {
             no_call_reason: Some(reason),
             repair: None,
             structure_vote: None,
+            filter_facts: FilterFacts::default(),
         }
     }
 }

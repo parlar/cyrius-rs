@@ -23,6 +23,49 @@ pub struct ConsistencyResult {
     pub crossing_flag: Option<String>,
 }
 
+impl ConsistencyResult {
+    /// Every label that fired, in the order of the checks. The first one is the `Filter` value.
+    pub fn flags(&self) -> Vec<String> {
+        [&self.crossing_flag, &self.conversion_map_flag, &self.mismatch_flag, &self.balance_flag]
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect()
+    }
+}
+
+// --- Spacer copy number ---
+
+/// `total_cn - spacer_cn` of each CNV group; `None` for the groups the check skips (plain star68, star13 shapes).
+fn expected_spacer_difference(cnvtag: &str) -> Option<u32> {
+    match cnvtag {
+        "cn2" => Some(2),
+        "cn3" => Some(3),
+        "cn4" => Some(4),
+        "cn5" => Some(5),
+        "cn6" => Some(6),
+        "star5" => Some(1),
+        "star5_star5" => Some(0),
+        "exon9hyb" | "exon9hyb_exon9hyb"
+        | "exon9hyb_exon9hyb_exon9hyb"
+        | "exon9hyb_exon9hyb_exon9hyb_exon9hyb" => Some(2),
+        "exon9hyb_star5" => Some(1),
+        "dup_exon9hyb" | "dup_star68" => Some(3),
+        "exon9hyb_star68" => Some(2),
+        "star68_star68" | "star68_star68_star68"
+        | "star68_star68_star68_star68" => Some(2),
+        _ => None,
+    }
+}
+
+/// The expected and the observed `total_cn - spacer_cn` when they differ. `None` when they agree, when there is
+/// no spacer copy number, and for a CNV group that the check skips.
+pub fn spacer_misfit(cnvtag: &str, total_cn: u32, spacer_cn: Option<u32>) -> Option<(u32, u32)> {
+    let expected = expected_spacer_difference(cnvtag)?;
+    let observed = total_cn.saturating_sub(spacer_cn?);
+    (observed != expected).then_some((expected, observed))
+}
+
 // --- Gene Conversion Map ---
 
 const WINDOW_SIZE: usize = 5;
@@ -36,6 +79,7 @@ pub fn check_conversion_map(
     snp_d6: &[usize],
     snp_d7: &[usize],
     cnvtag: &str,
+    quiet: bool,
 ) -> Option<String> {
     let n = snp_d6.len().min(snp_d7.len());
     if n < WINDOW_SIZE {
@@ -81,10 +125,12 @@ pub fn check_conversion_map(
     let is_chimeric = d6_windows >= MIN_WINDOWS_FOR_CALL && d7_windows >= MIN_WINDOWS_FOR_CALL;
 
     if cnvtag == "cn2" && is_chimeric {
-        log::info!(
-            "conversion_map: chimeric pattern in cn2 (D6={}, D7={}, total={})",
-            d6_windows, d7_windows, total_windows,
-        );
+        if !quiet {
+            log::info!(
+                "conversion_map: chimeric pattern in cn2 (D6={}, D7={}, total={})",
+                d6_windows, d7_windows, total_windows,
+            );
+        }
         return Some("Conversion_map_chimeric_in_cn2".to_string());
     }
 
@@ -108,6 +154,7 @@ pub fn check_allele_mismatch(
     var_ref: &[usize],
     var_list: &[String],
     star_combinations: &StarCombinations,
+    quiet: bool,
 ) -> (Option<f64>, Option<String>) {
     // Parse alleles from genotype like "*1/*2" or "*36+*10/*41"
     let alleles = parse_alleles(genotype);
@@ -160,10 +207,12 @@ pub fn check_allele_mismatch(
     let rate = n_contradictions as f64 / n_checked as f64;
 
     if rate > MISMATCH_RATE_THRESHOLD {
-        log::info!(
-            "allele_mismatch: {}/{} defining variants contradicted (rate={:.2}) for genotype '{}'",
-            n_contradictions, n_checked, rate, genotype,
-        );
+        if !quiet {
+            log::info!(
+                "allele_mismatch: {}/{} defining variants contradicted (rate={:.2}) for genotype '{}'",
+                n_contradictions, n_checked, rate, genotype,
+            );
+        }
         (
             Some(rate),
             Some(format!("Allele_mismatch_rate_{:.0}pct", rate * 100.0)),
@@ -208,6 +257,7 @@ const BALANCE_DEVIATION_THRESHOLD: f64 = 0.30;
 
 /// Check VAF balance at defining variant positions for cn2 samples.
 /// For cn2 het sites, expected VAF ~0.5. Returns mean absolute deviation.
+#[allow(clippy::too_many_arguments)] // `quiet` is the eighth
 pub fn check_allele_balance(
     genotype: &str,
     var_alt: &[usize],
@@ -216,6 +266,7 @@ pub fn check_allele_balance(
     star_combinations: &StarCombinations,
     cnvtag: &str,
     total_cn: u32,
+    quiet: bool,
 ) -> (Option<f64>, Option<String>) {
     // Only meaningful for cn2 (diploid, no structural variants)
     if cnvtag != "cn2" || total_cn != 4 {
@@ -288,11 +339,13 @@ pub fn check_allele_balance(
     let mean_dev = deviations.iter().sum::<f64>() / deviations.len() as f64;
 
     if mean_dev > BALANCE_DEVIATION_THRESHOLD {
-        log::info!(
-            "allele_balance: mean VAF deviation={:.3} ({} sites) for genotype '{}' — \
-             expected ~0.5 for cn2",
-            mean_dev, deviations.len(), genotype,
-        );
+        if !quiet {
+            log::info!(
+                "allele_balance: mean VAF deviation={:.3} ({} sites) for genotype '{}' — \
+                 expected ~0.5 for cn2",
+                mean_dev, deviations.len(), genotype,
+            );
+        }
         (
             Some(mean_dev),
             Some(format!("Allele_balance_deviation_{:.0}pct", mean_dev * 100.0)),
@@ -317,9 +370,10 @@ const CROSSING_MIN_READS: usize = 50;
 pub fn check_crossing_fraction(
     crossing: &CrossingStats,
     cnvtag: &str,
+    quiet: bool,
 ) -> Option<String> {
     let total = crossing.n_consistent + crossing.n_crossing;
-    if total >= CROSSING_MIN_READS {
+    if total >= CROSSING_MIN_READS && !quiet {
         log::info!(
             "crossing_fraction: {:.4} ({}/{}) for CNV group '{}'",
             crossing.crossing_fraction, crossing.n_crossing, total, cnvtag,
@@ -329,7 +383,8 @@ pub fn check_crossing_fraction(
     None
 }
 
-/// Run all consistency checks and return combined result.
+/// Run all consistency checks and return combined result. With `quiet` the checks write no log line: that is for
+/// `--split-filter`, which also runs them on calls whose `Filter` they cannot replace.
 pub fn run_consistency_checks(
     snp_d6: &[usize],
     snp_d7: &[usize],
@@ -341,22 +396,23 @@ pub fn run_consistency_checks(
     genotype: Option<&str>,
     star_combinations: &StarCombinations,
     crossing: &CrossingStats,
+    quiet: bool,
 ) -> ConsistencyResult {
-    let conversion_map_flag = check_conversion_map(snp_d6, snp_d7, cnvtag);
+    let conversion_map_flag = check_conversion_map(snp_d6, snp_d7, cnvtag, quiet);
 
     let (mismatch_rate, mismatch_flag) = if let Some(geno) = genotype {
-        check_allele_mismatch(geno, var_alt, var_ref, var_list, star_combinations)
+        check_allele_mismatch(geno, var_alt, var_ref, var_list, star_combinations, quiet)
     } else {
         (None, None)
     };
 
     let (balance_deviation, balance_flag) = if let Some(geno) = genotype {
-        check_allele_balance(geno, var_alt, var_ref, var_list, star_combinations, cnvtag, total_cn)
+        check_allele_balance(geno, var_alt, var_ref, var_list, star_combinations, cnvtag, total_cn, quiet)
     } else {
         (None, None)
     };
 
-    let crossing_flag = check_crossing_fraction(crossing, cnvtag);
+    let crossing_flag = check_crossing_fraction(crossing, cnvtag, quiet);
 
     ConsistencyResult {
         conversion_map_flag,
@@ -365,5 +421,44 @@ pub fn run_consistency_checks(
         balance_deviation,
         balance_flag,
         crossing_flag,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// By hand, from the table in the README: the CNV group fixes `total_cn - spacer_cn`.
+    #[test]
+    fn a_spacer_copy_number_that_does_not_fit_the_cnv_group_is_a_misfit() {
+        assert_eq!(spacer_misfit("cn2", 4, Some(2)), None);
+        assert_eq!(spacer_misfit("cn2", 4, Some(1)), Some((2, 3)));
+        assert_eq!(spacer_misfit("cn3", 5, Some(3)), Some((3, 2)));
+        assert_eq!(spacer_misfit("star5_star5", 2, Some(2)), None);
+        assert_eq!(spacer_misfit("star5_star5", 2, Some(3)), None, "the difference stops at 0");
+        assert_eq!(spacer_misfit("exon9hyb", 5, Some(2)), Some((2, 3)));
+        assert_eq!(spacer_misfit("cn2", 4, None), None, "no spacer copy number");
+        for skipped in ["star68", "star13", "star13intron1", "star5_star68", "dup_star13"] {
+            assert_eq!(spacer_misfit(skipped, 4, Some(9)), None, "{skipped} is skipped");
+        }
+    }
+
+    #[test]
+    fn every_failed_check_is_listed_in_the_order_of_the_checks() {
+        let label = |text: &str| Some(text.to_string());
+        let mut result = ConsistencyResult {
+            conversion_map_flag: label("Conversion_map_chimeric_in_cn2"),
+            mismatch_rate: Some(0.6),
+            mismatch_flag: label("Allele_mismatch_rate_60pct"),
+            balance_deviation: Some(0.35),
+            balance_flag: label("Allele_balance_deviation_35pct"),
+            crossing_flag: None,
+        };
+        assert_eq!(
+            result.flags(),
+            ["Conversion_map_chimeric_in_cn2", "Allele_mismatch_rate_60pct", "Allele_balance_deviation_35pct"]
+        );
+        result.conversion_map_flag = None;
+        assert_eq!(result.flags(), ["Allele_mismatch_rate_60pct", "Allele_balance_deviation_35pct"]);
     }
 }
