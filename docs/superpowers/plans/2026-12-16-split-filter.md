@@ -14,7 +14,8 @@ writes them into the JSON at one place, after everything else is done.
 **Tech Stack:** Rust (MSRV 1.85), `serde_json`, `rust-htslib` in the tests; Python 3 standard library for the two check
 scripts. No new dependency.
 
-**Status: DRAFT, waits for the owner's approval.** No production code exists. Nothing was run on real samples.
+**Status: APPROVED by the owner on 2026-12-17, with the ten departures. LOCKED: not edited after this commit.** When it was
+approved, no production code existed and nothing had been run on real samples.
 
 Spec: `docs/design/2026-12-16-split-filter.md` and `docs/design/2026-12-16-split-filter-details.md` (agreed 2026-12-16,
 Q1 = no, Q2 = own plan).
