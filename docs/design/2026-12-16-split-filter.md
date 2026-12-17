@@ -1,7 +1,7 @@
 # Split the Filter into a data field and a genotype field: design page (2026-12-16)
 
 Status: AGREED by the owner on 2026-12-16, with Q1 = A (no) and Q2 = A (own plan). The same day the owner asked for
-standard terms: the number in Q2 is the **genotype quality (GQ)**. Built on `feat/split-filter`, not merged; result in `experiments/split-filter/RESULT.md`. The build plan is
+standard terms: the number in Q2 is the **genotype quality (GQ)**. Built and merged into local master on 2026-12-17; result in `experiments/split-filter/RESULT.md`. The build plan is
 `docs/superpowers/plans/2026-12-16-split-filter.md`; it lists where the build departs from this page. Code places, full
 tables and full tests are in
 `2026-12-16-split-filter-details.md`; section numbers are the same on both pages.

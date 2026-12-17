@@ -3,7 +3,8 @@
 **No call and no `Filter` changed.** Without the flag the output is the same as before, apart from `"split_filter":false` in
 `Flags`. With the flag, the two new keys `Data_filter` and `Genotype_filter` are added and nothing else changes.
 
-Plan: `docs/superpowers/plans/2026-12-16-split-filter.md` (locked `3d57c1c`). Not merged.
+Plan: `docs/superpowers/plans/2026-12-16-split-filter.md` (locked `3d57c1c`). Merged into local master on 2026-12-17 after
+the owner's yes.
 
 | Build | Commit | md5 of the release build |
 |---|---|---|
@@ -23,6 +24,18 @@ Plan: `docs/superpowers/plans/2026-12-16-split-filter.md` (locked `3d57c1c`). No
 Lint: one warning that was there before counts one argument more (`consistency.rs`, 10/7 to 11/7). Nothing else is new.
 
 The comparison shows that nothing else changed. It says nothing about whether a call is right.
+
+## After the branch review
+
+The review found nothing critical or important. The owner asked for the small README and test gaps to be closed before the
+merge (`aca6fa4`, `faeb2ea`). Only text, comments and tests changed:
+
+- The release build of `faeb2ea`, made in the same folder, has the same md5 as the new build above. So the comparison on real
+  files holds for it too.
+- Whole test suite: 462 passed, 0 failed, 1 ignored.
+- Eleven more breaks, which the old tests or the review had shown as gaps: all 11 caught.
+
+Left as it is: `check.py` does not notice when the log is switched off with `RUST_LOG`. The variable was not set in the runs above.
 
 ## What the user does not get
 
